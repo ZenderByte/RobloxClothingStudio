@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
+  BookmarkPlus,
   Brush,
   Circle,
   Download,
@@ -10,10 +13,12 @@ import {
   EyeOff,
   FlipHorizontal2,
   FlipVertical2,
+  FolderOpen,
   Grid3X3,
   ImagePlus,
   Keyboard,
   Layers,
+  Lock,
   Minus,
   MousePointer2,
   PaintBucket,
@@ -42,10 +47,13 @@ import {
 import {
   applyBucketFillAt,
   applySmartEraserAt,
+  BASE_DRAWING_LAYER_ID,
   buildAvatarCompositeTextures,
   buildTemplateMaskedExportCanvas,
   createDefaultClothingState,
   DEFAULT_IMAGE_ADJUSTMENTS,
+  ensureBaseDrawingLayer,
+  normalizeClothingStateLayers,
   OUTFIT_PRESETS,
   PANTS_CUT_OPTIONS,
   renderPreLayeredClothing,
@@ -59,13 +67,24 @@ import {
 } from '../utils/robloxClothingEngine';
 import { analyzeAndTailorGarmentLocally } from '../utils/localGarmentVisionAI';
 import {
+  DEFAULT_STUDIO_UI_SETTINGS,
+  ensureDaemonBootSession,
   loadSnapshotFromIndexedDb,
+  loadStudioSettings,
+  saveStudioSettings,
   StudioTabSyncClient,
   type SyncedWorkspaceSnapshot,
 } from '../utils/tabSync';
+import {
+  deleteSavedOutfitRecord,
+  listSavedOutfits,
+  saveOutfitRecord,
+  type SavedOutfitRecord,
+} from '../utils/outfitStorage';
 import { Roblox3DAssetViewport } from './Roblox3DAssetViewport';
 import { DecalTypographyInspector } from './DecalTypographyInspector';
 import { EditorShortcutsModal } from './EditorShortcutsModal';
+import { SavedOutfitsModal } from './SavedOutfitsModal';
 
 export type PaintTool =
   | 'select'
@@ -146,6 +165,8 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
     [sectionFocus],
   );
 
+  const initialSettings = useMemo(() => loadStudioSettings(), []);
+
   const [activeKind, setActiveKind] = useState<ClothingKind>(sectionFocus?.kind ?? 'shirt');
   const [shirtState, setShirtState] = useState<ClothingProjectState>(() =>
     createDefaultClothingState('shirt'),
@@ -169,18 +190,33 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
   const [smartEraserTolerance, setSmartEraserTolerance] = useState(28);
   const [shapeFilled, setShapeFilled] = useState(false);
 
-  const [mirrorSymmetry, setMirrorSymmetry] = useState(true);
+  const [mirrorSymmetry, setMirrorSymmetry] = useState(initialSettings.mirrorSymmetry);
   const [selectedGroup, setSelectedGroup] = useState<BodyGroupId | 'all'>('all');
   const [selectedDecalId, setSelectedDecalId] = useState<string | null>(null);
-  const [showRegionOutlines, setShowRegionOutlines] = useState(true);
-  const [showPixelGrid, setShowPixelGrid] = useState(Boolean(focusedRegion));
+  const [showRegionOutlines, setShowRegionOutlines] = useState(initialSettings.showRegionOutlines);
+  const [showPixelGrid, setShowPixelGrid] = useState(
+    Boolean(focusedRegion) || initialSettings.showPixelGrid,
+  );
   const [viewFullSheetInSection, setViewFullSheetInSection] = useState(false);
   const [canvasZoom, setCanvasZoom] = useState<number>(focusedRegion ? 3 : 1);
   const [hoverInfo, setHoverInfo] = useState<{ x: number; y: number; region?: string } | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [avatarSkinColor, setAvatarSkinColor] = useState('#E0AC69');
-  const [maskExportWithTemplate, setMaskExportWithTemplate] = useState(true);
+  const [maskExportWithTemplate, setMaskExportWithTemplate] = useState(
+    initialSettings.maskExportWithTemplate,
+  );
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+
+  // Horizontal-only resizable side panel widths
+  const [leftPanelWidth, setLeftPanelWidth] = useState<number>(initialSettings.leftPanelWidth);
+  const [rightPanelWidth, setRightPanelWidth] = useState<number>(initialSettings.rightPanelWidth);
+
+  // Saved Outfits & unsaved changes close guard
+  const [savedOutfits, setSavedOutfits] = useState<SavedOutfitRecord[]>([]);
+  const [outfitsModalOpen, setOutfitsModalOpen] = useState(false);
+  const [loadedOutfitId, setLoadedOutfitId] = useState<string | null>(null);
+  const [isDirty, setIsDirty] = useState(false);
+  const [draggedLayerId, setDraggedLayerId] = useState<string | null>(null);
 
   // AI Photo Tailor state
   const [aiSourceDataUrl, setAiSourceDataUrl] = useState<string | null>(null);
@@ -250,11 +286,12 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
   const decalImagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const [templateImagesReady, setTemplateImagesReady] = useState(0);
 
-  // Multi-tab Sync Refs
+  // Multi-tab Sync & Hydration Refs
   const syncClientRef = useRef<StudioTabSyncClient | null>(null);
   const syncRevisionRef = useRef<number>(0);
   const isApplyingRemoteRef = useRef<boolean>(false);
   const hydrationReadyRef = useRef<boolean>(false);
+  const suppressDirtyRef = useRef<boolean>(false);
   const isDrawingRef = useRef(false);
 
   // Initialize offscreen canvases once
@@ -276,6 +313,7 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
     if (state.photoProjection?.imageDataUrl) urls.push(state.photoProjection.imageDataUrl);
     for (const d of state.decals) {
       if (d.imageDataUrl) urls.push(d.imageDataUrl);
+      if (d.photoProjection?.imageDataUrl) urls.push(d.photoProjection.imageDataUrl);
     }
     for (const url of urls) {
       if (!decalImagesRef.current.has(url)) {
@@ -319,11 +357,15 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
     async (snap: SyncedWorkspaceSnapshot) => {
       if (snap.revision <= syncRevisionRef.current) return;
       syncRevisionRef.current = snap.revision;
+      const wasHydrated = hydrationReadyRef.current;
+      if (!wasHydrated) suppressDirtyRef.current = true;
       isApplyingRemoteRef.current = true;
 
       try {
-        ensureExternalImagesCached(snap.shirtState);
-        ensureExternalImagesCached(snap.pantsState);
+        const normShirt = normalizeClothingStateLayers(snap.shirtState);
+        const normPants = normalizeClothingStateLayers(snap.pantsState);
+        ensureExternalImagesCached(normShirt);
+        ensureExternalImagesCached(normPants);
 
         await Promise.all([
           shirtPaintCanvasRef.current
@@ -340,13 +382,13 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
             : Promise.resolve(),
         ]);
 
-        setShirtState(snap.shirtState);
-        setPantsState(snap.pantsState);
+        setShirtState(normShirt);
+        setPantsState(normPants);
         setAvatarSkinColor(snap.avatarSkinColor);
         if (typeof snap.wearShirt === 'boolean') setWearShirt(snap.wearShirt);
         if (typeof snap.wearPants === 'boolean') setWearPants(snap.wearPants);
         // Only overwrite activeKind during initial hydration on Main Tab; keep Section Tabs locked to their section kind
-        if (!sectionFocus && !hydrationReadyRef.current) {
+        if (!sectionFocus && !wasHydrated) {
           setActiveKind(snap.activeKind);
         }
         setPaintVersion((v) => v + 1);
@@ -354,14 +396,16 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
         hydrationReadyRef.current = true;
         window.setTimeout(() => {
           isApplyingRemoteRef.current = false;
-        }, 40);
+          suppressDirtyRef.current = false;
+        }, 60);
       }
     },
     [ensureExternalImagesCached, sectionFocus],
   );
 
-  // Set up BroadcastChannel + IndexedDB cross-tab synchronization
+  // Set up BroadcastChannel + IndexedDB cross-tab synchronization & daemon boot session check
   useEffect(() => {
+    let cancelled = false;
     const client = new StudioTabSyncClient(
       (snap) => {
         void applyRemoteSnapshot(snap);
@@ -371,24 +415,69 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
     );
     syncClientRef.current = client;
 
-    void loadSnapshotFromIndexedDb().then((stored) => {
+    void (async () => {
+      const { resetToDefault } = await ensureDaemonBootSession();
+      if (cancelled) return;
+
+      void listSavedOutfits().then((list) => {
+        if (!cancelled) setSavedOutfits(list);
+      });
+
+      if (resetToDefault) {
+        suppressDirtyRef.current = true;
+        isApplyingRemoteRef.current = true;
+        shirtPaintCanvasRef.current?.getContext('2d')?.clearRect(0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT);
+        pantsPaintCanvasRef.current?.getContext('2d')?.clearRect(0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT);
+        shirtMaskCanvasRef.current?.getContext('2d')?.clearRect(0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT);
+        pantsMaskCanvasRef.current?.getContext('2d')?.clearRect(0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT);
+        setShirtState(createDefaultClothingState('shirt'));
+        setPantsState(createDefaultClothingState('pants'));
+        setWearShirt(sectionFocus ? sectionFocus.kind === 'shirt' : true);
+        setWearPants(sectionFocus ? sectionFocus.kind === 'pants' : false);
+        setActiveKind(sectionFocus?.kind ?? 'shirt');
+        setAvatarSkinColor('#E0AC69');
+        setLeftPanelWidth(DEFAULT_STUDIO_UI_SETTINGS.leftPanelWidth);
+        setRightPanelWidth(DEFAULT_STUDIO_UI_SETTINGS.rightPanelWidth);
+        setMaskExportWithTemplate(DEFAULT_STUDIO_UI_SETTINGS.maskExportWithTemplate);
+        setMirrorSymmetry(DEFAULT_STUDIO_UI_SETTINGS.mirrorSymmetry);
+        setShowRegionOutlines(DEFAULT_STUDIO_UI_SETTINGS.showRegionOutlines);
+        setShowPixelGrid(Boolean(focusedRegion) || DEFAULT_STUDIO_UI_SETTINGS.showPixelGrid);
+        setSelectedDecalId(null);
+        setLoadedOutfitId(null);
+        setIsDirty(false);
+        setPaintVersion((v) => v + 1);
+        hydrationReadyRef.current = true;
+        window.setTimeout(() => {
+          isApplyingRemoteRef.current = false;
+          suppressDirtyRef.current = false;
+        }, 80);
+        return;
+      }
+
+      const stored = await loadSnapshotFromIndexedDb();
+      if (cancelled) return;
       if (stored) {
-        void applyRemoteSnapshot(stored);
+        await applyRemoteSnapshot(stored);
       } else {
         hydrationReadyRef.current = true;
       }
       client.requestSyncFromPeers();
-    });
+    })();
 
     return () => {
+      cancelled = true;
       client.dispose();
       syncClientRef.current = null;
     };
-  }, [applyRemoteSnapshot, sectionFocus]);
+  }, [applyRemoteSnapshot, focusedRegion, sectionFocus]);
 
-  // Publish local edits to all open browser tabs (debounced 55ms, paused during active mouse drag)
+  // Publish local edits to all open browser tabs & track unsaved changes (isDirty)
   useEffect(() => {
-    if (!hydrationReadyRef.current || isApplyingRemoteRef.current || isDrawingRef.current) {
+    if (!hydrationReadyRef.current) return;
+    if (!suppressDirtyRef.current) {
+      setIsDirty(true);
+    }
+    if (isApplyingRemoteRef.current || isDrawingRef.current) {
       return;
     }
     const timer = window.setTimeout(() => {
@@ -402,6 +491,247 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
     }, 55);
     return () => window.clearTimeout(timer);
   }, [shirtState, pantsState, avatarSkinColor, wearShirt, wearPants, paintVersion, buildCurrentSnapshot]);
+
+  // Prevent accidentally closing the main tab (http://localhost:3000) when outfit has unsaved progress
+  useEffect(() => {
+    if (sectionFocus || !isDirty) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [sectionFocus, isDirty]);
+
+  // Persist UI toggle settings whenever changed by the user
+  useEffect(() => {
+    if (!hydrationReadyRef.current) return;
+    saveStudioSettings({
+      maskExportWithTemplate,
+      mirrorSymmetry,
+      showRegionOutlines,
+      showPixelGrid,
+    });
+  }, [maskExportWithTemplate, mirrorSymmetry, showRegionOutlines, showPixelGrid]);
+
+  // Save & Load Outfits handlers (distinct from PNG export)
+  const buildOutfitPreviewThumbnail = useCallback((): string => {
+    const srcCanvas =
+      (wearShirt || !wearPants ? shirtCleanCanvasRef.current : pantsCleanCanvasRef.current) ??
+      shirtCleanCanvasRef.current;
+    if (!srcCanvas) return '';
+    const thumb = document.createElement('canvas');
+    thumb.width = 144;
+    thumb.height = 138;
+    const ctx = thumb.getContext('2d');
+    if (ctx) {
+      ctx.drawImage(srcCanvas, 0, 0, thumb.width, thumb.height);
+    }
+    return thumb.toDataURL('image/png');
+  }, [wearShirt, wearPants]);
+
+  const handleSaveOutfitNew = useCallback(
+    async (name: string) => {
+      const now = Date.now();
+      const record: SavedOutfitRecord = {
+        id: `outfit-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        name: name.trim() || 'Untitled Outfit',
+        createdAt: now,
+        updatedAt: now,
+        activeKind,
+        shirtState,
+        pantsState,
+        shirtPaintDataUrl: shirtPaintCanvasRef.current?.toDataURL('image/png') ?? '',
+        pantsPaintDataUrl: pantsPaintCanvasRef.current?.toDataURL('image/png') ?? '',
+        shirtMaskDataUrl: shirtMaskCanvasRef.current?.toDataURL('image/png') ?? '',
+        pantsMaskDataUrl: pantsMaskCanvasRef.current?.toDataURL('image/png') ?? '',
+        wearShirt,
+        wearPants,
+        avatarSkinColor,
+        previewDataUrl: buildOutfitPreviewThumbnail(),
+      };
+      await saveOutfitRecord(record);
+      const list = await listSavedOutfits();
+      setSavedOutfits(list);
+      setLoadedOutfitId(record.id);
+      setIsDirty(false);
+      setOutfitsModalOpen(false);
+      setExportNotice(`Saved outfit "${record.name}" to your library.`);
+      window.setTimeout(() => setExportNotice(null), 3500);
+    },
+    [
+      activeKind,
+      avatarSkinColor,
+      buildOutfitPreviewThumbnail,
+      pantsState,
+      shirtState,
+      wearPants,
+      wearShirt,
+    ],
+  );
+
+  const handleOverwriteOutfit = useCallback(
+    async (id: string, name: string) => {
+      const existing = savedOutfits.find((o) => o.id === id);
+      const now = Date.now();
+      const record: SavedOutfitRecord = {
+        id,
+        name: name.trim() || existing?.name || 'Saved Outfit',
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+        activeKind,
+        shirtState,
+        pantsState,
+        shirtPaintDataUrl: shirtPaintCanvasRef.current?.toDataURL('image/png') ?? '',
+        pantsPaintDataUrl: pantsPaintCanvasRef.current?.toDataURL('image/png') ?? '',
+        shirtMaskDataUrl: shirtMaskCanvasRef.current?.toDataURL('image/png') ?? '',
+        pantsMaskDataUrl: pantsMaskCanvasRef.current?.toDataURL('image/png') ?? '',
+        wearShirt,
+        wearPants,
+        avatarSkinColor,
+        previewDataUrl: buildOutfitPreviewThumbnail(),
+      };
+      await saveOutfitRecord(record);
+      const list = await listSavedOutfits();
+      setSavedOutfits(list);
+      setLoadedOutfitId(record.id);
+      setIsDirty(false);
+      setOutfitsModalOpen(false);
+      setExportNotice(`Updated saved outfit "${record.name}".`);
+      window.setTimeout(() => setExportNotice(null), 3500);
+    },
+    [
+      activeKind,
+      avatarSkinColor,
+      buildOutfitPreviewThumbnail,
+      pantsState,
+      savedOutfits,
+      shirtState,
+      wearPants,
+      wearShirt,
+    ],
+  );
+
+  const handleLoadOutfit = useCallback(
+    async (outfit: SavedOutfitRecord) => {
+      suppressDirtyRef.current = true;
+      isApplyingRemoteRef.current = true;
+      try {
+        const normShirt = normalizeClothingStateLayers(outfit.shirtState);
+        const normPants = normalizeClothingStateLayers(outfit.pantsState);
+        ensureExternalImagesCached(normShirt);
+        ensureExternalImagesCached(normPants);
+
+        await Promise.all([
+          shirtPaintCanvasRef.current
+            ? drawDataUrlOntoCanvas(outfit.shirtPaintDataUrl, shirtPaintCanvasRef.current)
+            : Promise.resolve(),
+          pantsPaintCanvasRef.current
+            ? drawDataUrlOntoCanvas(outfit.pantsPaintDataUrl, pantsPaintCanvasRef.current)
+            : Promise.resolve(),
+          shirtMaskCanvasRef.current
+            ? drawDataUrlOntoCanvas(outfit.shirtMaskDataUrl, shirtMaskCanvasRef.current)
+            : Promise.resolve(),
+          pantsMaskCanvasRef.current
+            ? drawDataUrlOntoCanvas(outfit.pantsMaskDataUrl, pantsMaskCanvasRef.current)
+            : Promise.resolve(),
+        ]);
+
+        const nextKind = sectionFocus ? sectionFocus.kind : outfit.activeKind || activeKind;
+        setShirtState(normShirt);
+        setPantsState(normPants);
+        if (!sectionFocus && outfit.activeKind) {
+          setActiveKind(outfit.activeKind);
+        }
+        setWearShirt(outfit.wearShirt);
+        setWearPants(outfit.wearPants);
+        setAvatarSkinColor(outfit.avatarSkinColor);
+        setLoadedOutfitId(outfit.id);
+        setSelectedDecalId(null);
+        setIsDirty(false);
+        setOutfitsModalOpen(false);
+        setPaintVersion((v) => v + 1);
+        setExportNotice(`Loaded outfit "${outfit.name}".`);
+        window.setTimeout(() => setExportNotice(null), 3500);
+
+        if (syncClientRef.current) {
+          const nextRev = Math.max(syncRevisionRef.current + 1, Date.now());
+          syncRevisionRef.current = nextRev;
+          const snap: SyncedWorkspaceSnapshot = {
+            revision: nextRev,
+            senderId: syncClientRef.current.tabId,
+            updatedAt: Date.now(),
+            activeKind: nextKind,
+            avatarSkinColor: outfit.avatarSkinColor,
+            wearShirt: outfit.wearShirt,
+            wearPants: outfit.wearPants,
+            shirtState: normShirt,
+            pantsState: normPants,
+            shirtPaintDataUrl: outfit.shirtPaintDataUrl,
+            pantsPaintDataUrl: outfit.pantsPaintDataUrl,
+            shirtMaskDataUrl: outfit.shirtMaskDataUrl,
+            pantsMaskDataUrl: outfit.pantsMaskDataUrl,
+          };
+          void syncClientRef.current.publish(snap);
+        }
+      } finally {
+        window.setTimeout(() => {
+          isApplyingRemoteRef.current = false;
+          suppressDirtyRef.current = false;
+        }, 80);
+      }
+    },
+    [activeKind, ensureExternalImagesCached, sectionFocus],
+  );
+
+  const handleDeleteOutfit = useCallback(
+    async (id: string) => {
+      await deleteSavedOutfitRecord(id);
+      const list = await listSavedOutfits();
+      setSavedOutfits(list);
+      if (loadedOutfitId === id) setLoadedOutfitId(null);
+    },
+    [loadedOutfitId],
+  );
+
+  // Horizontal-only side panel resizing ("ONLY left and right")
+  const startSidePanelResize = useCallback(
+    (side: 'left' | 'right', e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startWidth = side === 'left' ? leftPanelWidth : rightPanelWidth;
+      let latestWidth = startWidth;
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+
+      const onMove = (ev: PointerEvent) => {
+        const dx = ev.clientX - startX;
+        if (side === 'left') {
+          latestWidth = Math.max(250, Math.min(560, startWidth + dx));
+          setLeftPanelWidth(latestWidth);
+        } else {
+          latestWidth = Math.max(260, Math.min(640, startWidth - dx));
+          setRightPanelWidth(latestWidth);
+        }
+      };
+
+      const onUp = () => {
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+        if (side === 'left') {
+          saveStudioSettings({ leftPanelWidth: latestWidth });
+        } else {
+          saveStudioSettings({ rightPanelWidth: latestWidth });
+        }
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    },
+    [leftPanelWidth, rightPanelWidth],
+  );
 
   // Load bundled Roblox template PNGs immediately from static files & sync payload updates
   useEffect(() => {
@@ -487,7 +817,12 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
         fCtx.setLineDash([]);
         if (selectedDecalId) {
           const dec = activeState.decals.find((d) => d.id === selectedDecalId);
-          if (dec && dec.visible) {
+          if (
+            dec &&
+            dec.visible &&
+            dec.type !== 'base-paint' &&
+            dec.type !== 'ai-garment'
+          ) {
             fCtx.strokeStyle = '#38BDF8';
             fCtx.lineWidth = 1.5;
             fCtx.strokeRect(dec.x - 2, dec.y - 2, dec.width + 4, dec.height + 4);
@@ -824,6 +1159,30 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
     };
   };
 
+  const getBasePaintOffset = useCallback(() => {
+    const base = activeState.decals.find(
+      (d) => d.type === 'base-paint' || d.id === BASE_DRAWING_LAYER_ID,
+    );
+    return {
+      x: base?.x ?? 0,
+      y: base?.y ?? 0,
+      visible: base?.visible ?? true,
+      id: base?.id ?? BASE_DRAWING_LAYER_ID,
+    };
+  }, [activeState.decals]);
+
+  const ensureBasePaintVisible = useCallback(() => {
+    const base = activeState.decals.find(
+      (d) => d.type === 'base-paint' || d.id === BASE_DRAWING_LAYER_ID,
+    );
+    if (base && !base.visible) {
+      setActiveState((prev) => ({
+        ...prev,
+        decals: prev.decals.map((d) => (d.id === base.id ? { ...d, visible: true } : d)),
+      }));
+    }
+  }, [activeState.decals, setActiveState]);
+
   const drawBrushOrCutSegment = (
     x1: number,
     y1: number,
@@ -835,6 +1194,8 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
     const pCtx = paint?.getContext('2d');
     const mCtx = mask?.getContext('2d');
     if (!pCtx || !mCtx) return;
+
+    const baseOffset = getBasePaintOffset();
 
     const drawSeg = (ax: number, ay: number, bx: number, by: number) => {
       pCtx.save();
@@ -862,8 +1223,8 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
       }
 
       pCtx.beginPath();
-      pCtx.moveTo(ax, ay);
-      pCtx.lineTo(bx, by);
+      pCtx.moveTo(ax - baseOffset.x, ay - baseOffset.y);
+      pCtx.lineTo(bx - baseOffset.x, by - baseOffset.y);
       pCtx.stroke();
       pCtx.restore();
 
@@ -908,6 +1269,9 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
     const mCtx = mask?.getContext('2d');
     if (!pCtx || !mCtx) return;
 
+    const baseOffset = getBasePaintOffset();
+    ensureBasePaintVisible();
+
     let fx2 = x2;
     let fy2 = y2;
     if (shiftKey && tool !== 'line') {
@@ -924,6 +1288,13 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
     }
 
     const renderToCtx = (ctx: CanvasRenderingContext2D, isMaskClear: boolean) => {
+      const ox = isMaskClear ? 0 : baseOffset.x;
+      const oy = isMaskClear ? 0 : baseOffset.y;
+      const sx1 = x1 - ox;
+      const sy1 = y1 - oy;
+      const sx2 = fx2 - ox;
+      const sy2 = fy2 - oy;
+
       ctx.save();
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
@@ -940,21 +1311,21 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
 
       if (tool === 'line') {
         ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.lineTo(fx2, fy2);
+        ctx.moveTo(sx1, sy1);
+        ctx.lineTo(sx2, sy2);
         ctx.stroke();
       } else if (tool === 'rect') {
-        const rx = Math.min(x1, fx2);
-        const ry = Math.min(y1, fy2);
-        const rw = Math.max(1, Math.abs(fx2 - x1));
-        const rh = Math.max(1, Math.abs(fy2 - y1));
+        const rx = Math.min(sx1, sx2);
+        const ry = Math.min(sy1, sy2);
+        const rw = Math.max(1, Math.abs(sx2 - sx1));
+        const rh = Math.max(1, Math.abs(sy2 - sy1));
         if (shapeFilled) ctx.fillRect(rx, ry, rw, rh);
         else ctx.strokeRect(rx, ry, rw, rh);
       } else if (tool === 'ellipse') {
-        const cx = (x1 + fx2) / 2;
-        const cy = (y1 + fy2) / 2;
-        const rx = Math.max(1, Math.abs(fx2 - x1) / 2);
-        const ry = Math.max(1, Math.abs(fy2 - y1) / 2);
+        const cx = (sx1 + sx2) / 2;
+        const cy = (sy1 + sy2) / 2;
+        const rx = Math.max(1, Math.abs(sx2 - sx1) / 2);
+        const ry = Math.max(1, Math.abs(sy2 - sy1) / 2);
         ctx.beginPath();
         ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
         if (shapeFilled) ctx.fill();
@@ -994,7 +1365,10 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
         align: 'center',
         visible: true,
       };
-      setActiveState((prev) => ({ ...prev, decals: [...prev.decals, newDecal] }));
+      setActiveState((prev) => ({
+        ...prev,
+        decals: ensureBaseDrawingLayer([...prev.decals, newDecal]),
+      }));
       setSelectedDecalId(id);
       setActiveTool('select');
     },
@@ -1032,16 +1406,46 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
     }
 
     if (activeTool === 'select') {
-      const hitDecal = [...activeState.decals]
+      // Check graphic/text decals first so full-canvas layers (Base Drawing / AI Garment) don't steal clicks
+      let hitDecal = [...activeState.decals]
         .reverse()
         .find(
           (d) =>
             d.visible &&
+            d.type !== 'base-paint' &&
+            d.type !== 'ai-garment' &&
             x >= d.x &&
             x <= d.x + d.width &&
             y >= d.y &&
             y <= d.y + d.height,
         );
+
+      if (!hitDecal && selectedDecalId) {
+        const selectedLayer = activeState.decals.find((d) => d.id === selectedDecalId);
+        if (
+          selectedLayer &&
+          selectedLayer.visible &&
+          (selectedLayer.type === 'base-paint' || selectedLayer.type === 'ai-garment')
+        ) {
+          hitDecal = selectedLayer;
+        }
+      }
+
+      if (!hitDecal) {
+        const baseLayer = activeState.decals.find(
+          (d) => d.type === 'base-paint' || d.id === BASE_DRAWING_LAYER_ID,
+        );
+        const paintCtx = getActiveCanvases().paint?.getContext('2d');
+        if (baseLayer && baseLayer.visible && paintCtx) {
+          const px = Math.round(x - baseLayer.x);
+          const py = Math.round(y - baseLayer.y);
+          if (px >= 0 && px < TEMPLATE_WIDTH && py >= 0 && py < TEMPLATE_HEIGHT) {
+            const alpha = paintCtx.getImageData(px, py, 1, 1).data[3];
+            if (alpha > 10) hitDecal = baseLayer;
+          }
+        }
+      }
+
       if (hitDecal) {
         pushHistory();
         setSelectedDecalId(hitDecal.id);
@@ -1058,9 +1462,11 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
 
     const { paint, mask, clean } = getActiveCanvases();
     if (!paint || !mask || !clean) return;
+    const baseOffset = getBasePaintOffset();
 
     if (activeTool === 'fill') {
       pushHistory();
+      ensureBasePaintVisible();
       const filled = applyBucketFillAt({
         sampleCanvas: clean,
         paintCanvas: paint,
@@ -1069,6 +1475,8 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
         startY: y,
         fillHex: brushColor,
         tolerance: 26,
+        paintOffsetX: baseOffset.x,
+        paintOffsetY: baseOffset.y,
       });
       if (filled) setPaintVersion((v) => v + 1);
       return;
@@ -1087,6 +1495,8 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
         tolerance: smartEraserTolerance,
         mode: smartEraserMode,
         brushRadius: Math.max(3, brushSize / 2),
+        paintOffsetX: baseOffset.x,
+        paintOffsetY: baseOffset.y,
       });
       smartSeedColorRef.current = picked;
       if (picked) setPaintVersion((v) => v + 1);
@@ -1109,6 +1519,7 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
 
     // Brush or Cut Eraser
     pushHistory();
+    if (activeTool !== 'eraser') ensureBasePaintVisible();
     isDrawingRef.current = true;
     lastPointRef.current = { x, y };
     drawBrushOrCutSegment(x, y, x, y, activeTool === 'eraser' ? 'eraser' : 'brush');
@@ -1151,6 +1562,7 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
 
     if (isDrawingRef.current && activeTool === 'smart-eraser' && smartEraserMode === 'brush') {
       const { paint, mask, clean } = getActiveCanvases();
+      const baseOffset = getBasePaintOffset();
       if (paint && mask && clean && smartSeedColorRef.current) {
         applySmartEraserAt({
           sampleCanvas: clean,
@@ -1162,6 +1574,8 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
           mode: 'brush',
           brushRadius: Math.max(3, brushSize / 2),
           targetColor: smartSeedColorRef.current,
+          paintOffsetX: baseOffset.x,
+          paintOffsetY: baseOffset.y,
         });
         setPaintVersion((v) => v + 1);
       }
@@ -1223,11 +1637,11 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
     openSectionInNewTab(activeKind, region.id);
   };
 
-  // Duplicate or Delete selected decal
+  // Duplicate, Delete, or Reorder Layers (protects Base Drawing layer from deletion/duplication)
   const duplicateSelectedDecal = useCallback(() => {
     if (!selectedDecalId) return;
     const orig = activeState.decals.find((d) => d.id === selectedDecalId);
-    if (!orig) return;
+    if (!orig || orig.type === 'base-paint' || orig.lockedDelete) return;
     pushHistory();
     const copyId = `${orig.id}-copy-${Date.now()}`;
     const copy: DecalItem = {
@@ -1237,19 +1651,61 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
       x: orig.x + 8,
       y: orig.y + 8,
     };
-    setActiveState((prev) => ({ ...prev, decals: [...prev.decals, copy] }));
+    setActiveState((prev) => ({
+      ...prev,
+      decals: ensureBaseDrawingLayer([...prev.decals, copy]),
+    }));
     setSelectedDecalId(copyId);
   }, [activeState.decals, pushHistory, selectedDecalId, setActiveState]);
 
   const deleteSelectedDecal = useCallback(() => {
     if (!selectedDecalId) return;
+    const target = activeState.decals.find((d) => d.id === selectedDecalId);
+    if (!target || target.type === 'base-paint' || target.lockedDelete) return;
     pushHistory();
     setActiveState((prev) => ({
       ...prev,
-      decals: prev.decals.filter((d) => d.id !== selectedDecalId),
+      decals: ensureBaseDrawingLayer(prev.decals.filter((d) => d.id !== selectedDecalId)),
     }));
     setSelectedDecalId(null);
-  }, [pushHistory, selectedDecalId, setActiveState]);
+  }, [activeState.decals, pushHistory, selectedDecalId, setActiveState]);
+
+  const moveDecalLayer = useCallback(
+    (id: string, direction: 'up' | 'down') => {
+      pushHistory();
+      setActiveState((prev) => {
+        const list = ensureBaseDrawingLayer(prev.decals);
+        const idx = list.findIndex((d) => d.id === id);
+        if (idx === -1) return prev;
+        // 'up' in visual stack = higher array index (drawn later, on top)
+        const targetIdx = direction === 'up' ? idx + 1 : idx - 1;
+        if (targetIdx < 0 || targetIdx >= list.length) return prev;
+        const copy = [...list];
+        const [item] = copy.splice(idx, 1);
+        copy.splice(targetIdx, 0, item);
+        return { ...prev, decals: copy };
+      });
+    },
+    [pushHistory, setActiveState],
+  );
+
+  const reorderDecalLayer = useCallback(
+    (sourceId: string, targetId: string) => {
+      if (sourceId === targetId) return;
+      pushHistory();
+      setActiveState((prev) => {
+        const list = ensureBaseDrawingLayer(prev.decals);
+        const fromIdx = list.findIndex((d) => d.id === sourceId);
+        const toIdx = list.findIndex((d) => d.id === targetId);
+        if (fromIdx === -1 || toIdx === -1) return prev;
+        const copy = [...list];
+        const [moved] = copy.splice(fromIdx, 1);
+        copy.splice(toIdx, 0, moved);
+        return { ...prev, decals: copy };
+      });
+    },
+    [pushHistory, setActiveState],
+  );
 
   // Keyboard Shortcuts (ignored while typing inside input/textarea/select)
   useEffect(() => {
@@ -1483,17 +1939,21 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
                 : {
                     id,
                     type: 'badge',
-                    label: 'Crest Badge',
+                    label: 'ZenderByte Logo',
                     x: defaultX,
                     y: defaultY,
-                    width: 26,
-                    height: 26,
-                    color: '#F59E0B',
-                    secondaryColor: '#FEF3C7',
+                    width: 32,
+                    height: 32,
+                    color: '#3b82f6',
+                    secondaryColor: '#141414',
+                    badgeVariant: 'zenderbyte',
                     visible: true,
                   };
 
-    setActiveState((prev) => ({ ...prev, decals: [...prev.decals, base] }));
+    setActiveState((prev) => ({
+      ...prev,
+      decals: ensureBaseDrawingLayer([...prev.decals, base]),
+    }));
     setSelectedDecalId(id);
     setActiveTool('select');
   };
@@ -1527,7 +1987,10 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
           imageDataUrl: dataUrl,
           visible: true,
         };
-        setActiveState((prev) => ({ ...prev, decals: [...prev.decals, newDecal] }));
+        setActiveState((prev) => ({
+          ...prev,
+          decals: ensureBaseDrawingLayer([...prev.decals, newDecal]),
+        }));
         setSelectedDecalId(id);
         setActiveTool('select');
       };
@@ -1548,6 +2011,7 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
       sourceUrl: string,
       mode: 'auto' | ClothingKind,
       note: string,
+      reFitLayerId?: string,
     ) => {
       setAiLoading(true);
       setAiError(null);
@@ -1559,35 +2023,18 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
         );
 
         const targetKind = sectionFocus?.kind ?? data.detectedKind;
-        const nextStateUpdater = (prev: ClothingProjectState): ClothingProjectState => ({
-          ...prev,
-          kind: targetKind,
-          name: data.itemName,
-          cutPreset: data.cutPreset as CutPreset,
-          shadingStyle: data.shadingStyle,
-          shadingOpacity: 0.35,
-          collarColor: data.collarColor,
-          cuffColor: data.cuffColor,
-          showCollar: false,
-          showCuffs: false,
-          regions: {
-            torso: {
-              pattern: 'solid',
-              primaryColor: data.primaryColor,
-              secondaryColor: data.secondaryColor,
-            },
-            rightLimb: {
-              pattern: 'solid',
-              primaryColor: data.sleeveColor,
-              secondaryColor: data.secondaryColor,
-            },
-            leftLimb: {
-              pattern: 'solid',
-              primaryColor: data.sleeveColor,
-              secondaryColor: data.secondaryColor,
-            },
-          },
-          decals: [],
+        const newLayerId = reFitLayerId ?? `decal-garment-${Date.now()}`;
+        const aiLayer: DecalItem = {
+          id: newLayerId,
+          type: 'ai-garment',
+          label: `${data.itemName} Photo`,
+          x: 0,
+          y: 0,
+          width: TEMPLATE_WIDTH,
+          height: TEMPLATE_HEIGHT,
+          color: data.primaryColor,
+          opacity: 1,
+          visible: true,
           photoProjection: {
             imageDataUrl: sourceUrl,
             opacity: 1,
@@ -1606,7 +2053,47 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
             fabricSwatch: data.fabricSwatch,
             tailoringNotes: data.tailoringNotes,
           },
-        });
+        };
+
+        const nextStateUpdater = (prev: ClothingProjectState): ClothingProjectState => {
+          const existingLayers = ensureBaseDrawingLayer(prev.decals);
+          const nextLayers =
+            reFitLayerId && existingLayers.some((d) => d.id === reFitLayerId)
+              ? existingLayers.map((d) => (d.id === reFitLayerId ? aiLayer : d))
+              : [...existingLayers, aiLayer];
+
+          return {
+            ...prev,
+            kind: targetKind,
+            name: data.itemName,
+            cutPreset: data.cutPreset as CutPreset,
+            shadingStyle: data.shadingStyle,
+            shadingOpacity: 0.35,
+            collarColor: data.collarColor,
+            cuffColor: data.cuffColor,
+            showCollar: false,
+            showCuffs: false,
+            regions: {
+              torso: {
+                pattern: 'solid',
+                primaryColor: data.primaryColor,
+                secondaryColor: data.secondaryColor,
+              },
+              rightLimb: {
+                pattern: 'solid',
+                primaryColor: data.sleeveColor,
+                secondaryColor: data.secondaryColor,
+              },
+              leftLimb: {
+                pattern: 'solid',
+                primaryColor: data.sleeveColor,
+                secondaryColor: data.secondaryColor,
+              },
+            },
+            decals: nextLayers,
+            photoProjection: undefined,
+          };
+        };
 
         if (targetKind === 'shirt') {
           setShirtState(nextStateUpdater);
@@ -1616,7 +2103,8 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
           setWearPants(true);
         }
         if (!sectionFocus) setActiveKind(targetKind);
-        setSelectedDecalId(null);
+        setSelectedDecalId(newLayerId);
+        setActiveTool('select');
         setPhotoLoadedTick((t) => t + 1);
       } catch (err) {
         setAiError(
@@ -1678,12 +2166,26 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
     e.target.value = '';
   };
 
+  const selectedDecal = activeState.decals.find((d) => d.id === selectedDecalId) || null;
+  const activeAiLayer =
+    selectedDecal?.type === 'ai-garment'
+      ? selectedDecal
+      : [...activeState.decals].reverse().find((d) => d.type === 'ai-garment') || null;
+  const layersTopToBottom = useMemo(
+    () => [...ensureBaseDrawingLayer(activeState.decals)].reverse(),
+    [activeState.decals],
+  );
+
   const handleRunAITailor = async () => {
     if (!aiSourceDataUrl) return;
-    await runLocalAITailor(aiSourceDataUrl, aiTargetMode, aiPromptNote);
+    const targetLayerId =
+      selectedDecal?.type === 'ai-garment' &&
+      selectedDecal.photoProjection?.imageDataUrl === aiSourceDataUrl
+        ? selectedDecal.id
+        : undefined;
+    await runLocalAITailor(aiSourceDataUrl, aiTargetMode, aiPromptNote, targetLayerId);
   };
 
-  const selectedDecal = activeState.decals.find((d) => d.id === selectedDecalId) || null;
   const cutOptions = activeKind === 'shirt' ? SHIRT_CUT_OPTIONS : PANTS_CUT_OPTIONS;
   const adjustments = activeState.adjustments ?? DEFAULT_IMAGE_ADJUSTMENTS;
   const hoveredRegionObj = hoverInfo ? findRegionAt(hoverInfo.x, hoverInfo.y) : undefined;
@@ -1789,10 +2291,46 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
         </div>
       )}
 
-      {/* Main 3-Column Studio Workspace */}
-      <div className="flex-1 grid grid-cols-1 lg:grid-cols-[345px_1fr_385px] min-h-0 overflow-hidden">
-        {/* LEFT PANEL: Pre-Layered Controls, Typography & Image Adjustments */}
-        <aside className="border-r border-slate-800/90 bg-[#0D131F] overflow-y-auto p-4 space-y-5">
+      {/* Main 3-Column Studio Workspace (horizontally resizable side panels) */}
+      <div
+        className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden"
+        style={
+          {
+            '--left-panel-w': `${leftPanelWidth}px`,
+            '--right-panel-w': `${rightPanelWidth}px`,
+          } as React.CSSProperties
+        }
+      >
+        {/* LEFT PANEL: Outfits, Layers, Typography & Image Adjustments */}
+        <aside className="w-full lg:w-[var(--left-panel-w)] lg:shrink-0 border-b lg:border-b-0 lg:border-r border-slate-800/90 bg-[#0D131F] overflow-y-auto p-4 space-y-5">
+          {/* Save & Load Outfits (distinct from PNG Export) */}
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => setOutfitsModalOpen(true)}
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold bg-slate-900 hover:bg-slate-800 border border-slate-700/90 rounded-lg text-slate-100 transition-colors"
+              title="Save current Shirt + Pants outfit for later"
+            >
+              <BookmarkPlus className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+              <span className="truncate">Save Outfit</span>
+              {isDirty && !focusedRegion && (
+                <span
+                  className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
+                  title="Unsaved changes"
+                />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setOutfitsModalOpen(true)}
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-slate-200 transition-colors"
+              title="Load a previously saved outfit"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span className="truncate">Load ({savedOutfits.length})</span>
+            </button>
+          </div>
+
           {/* Garment Switcher + Name */}
           <div className="space-y-3">
             <div className="flex items-center justify-between">
@@ -1836,11 +2374,11 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
 
           <hr className="border-slate-800/80" />
 
-          {/* Layer 3: Text, Typography & Graphic Decals (Elevated for fast access) */}
+          {/* Layer Stack: Base Drawing, AI Garment Photos, Text & Decals */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-200">
-                Text &amp; Graphic Layers
+                Layers &amp; Graphics
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -1902,47 +2440,109 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
               </button>
             </div>
 
-            {activeState.decals.length > 0 && (
-              <div className="space-y-1.5 pt-1 max-h-36 overflow-y-auto">
-                {activeState.decals.map((dec) => {
-                  const isSel = dec.id === selectedDecalId;
-                  return (
-                    <div
-                      key={dec.id}
-                      onClick={() => {
-                        setSelectedDecalId(dec.id);
-                        setActiveTool('select');
-                      }}
-                      className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
-                        isSel
-                          ? 'bg-blue-600/15 border-blue-500/80 text-slate-100'
-                          : 'bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700'
-                      }`}
-                    >
+            <div className="space-y-1.5 pt-1 max-h-52 overflow-y-auto">
+              {layersTopToBottom.map((dec, visualIdx) => {
+                const isSel = dec.id === selectedDecalId;
+                const isCore = dec.type === 'base-paint' || Boolean(dec.lockedDelete);
+                const isAi = dec.type === 'ai-garment';
+                const canMoveUp = visualIdx > 0;
+                const canMoveDown = visualIdx < layersTopToBottom.length - 1;
+
+                return (
+                  <div
+                    key={dec.id}
+                    draggable
+                    onDragStart={() => setDraggedLayerId(dec.id)}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (draggedLayerId && draggedLayerId !== dec.id) {
+                        reorderDecalLayer(draggedLayerId, dec.id);
+                      }
+                      setDraggedLayerId(null);
+                    }}
+                    onDragEnd={() => setDraggedLayerId(null)}
+                    onClick={() => {
+                      setSelectedDecalId(dec.id);
+                      setActiveTool('select');
+                    }}
+                    className={`flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                      isSel
+                        ? 'bg-blue-600/15 border-blue-500/80 text-slate-100'
+                        : 'bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700'
+                    } ${!dec.visible ? 'opacity-60' : ''}`}
+                    title="Click to select · Drag or use arrows to reorder layer"
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {isCore ? (
+                        <Brush className="w-3 h-3 text-sky-400 shrink-0" />
+                      ) : isAi ? (
+                        <Wand2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                      ) : (
+                        <Layers className="w-3 h-3 text-slate-400 shrink-0" />
+                      )}
                       <span className="truncate">
-                        {dec.type === 'text' ? `T · ${dec.text || 'Text'}` : dec.label}
+                        {dec.type === 'text'
+                          ? `T · ${dec.text || 'Text'}`
+                          : dec.label}
                       </span>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setActiveState((prev) => ({
-                              ...prev,
-                              decals: prev.decals.map((d) =>
-                                d.id === dec.id ? { ...d, visible: !d.visible } : d,
-                              ),
-                            }));
-                          }}
-                          className="p-1 text-slate-400 hover:text-white"
-                          title="Toggle visibility"
+                    </div>
+
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={!canMoveUp}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          moveDecalLayer(dec.id, 'up');
+                        }}
+                        className="p-0.5 text-slate-400 hover:text-white disabled:opacity-25"
+                        title="Move layer up"
+                      >
+                        <ArrowUp className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canMoveDown}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          moveDecalLayer(dec.id, 'down');
+                        }}
+                        className="p-0.5 text-slate-400 hover:text-white disabled:opacity-25"
+                        title="Move layer down"
+                      >
+                        <ArrowDown className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActiveState((prev) => ({
+                            ...prev,
+                            decals: prev.decals.map((d) =>
+                              d.id === dec.id ? { ...d, visible: !d.visible } : d,
+                            ),
+                          }));
+                        }}
+                        className="p-1 text-slate-400 hover:text-white"
+                        title="Toggle visibility"
+                      >
+                        {dec.visible ? (
+                          <Eye className="w-3 h-3" />
+                        ) : (
+                          <EyeOff className="w-3 h-3" />
+                        )}
+                      </button>
+                      {isCore ? (
+                        <span
+                          className="p-1 text-slate-500"
+                          title="Base Drawing layer cannot be deleted"
                         >
-                          {dec.visible ? (
-                            <Eye className="w-3 h-3" />
-                          ) : (
-                            <EyeOff className="w-3 h-3" />
-                          )}
-                        </button>
+                          <Lock className="w-3 h-3" />
+                        </span>
+                      ) : (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -1950,7 +2550,9 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
                             pushHistory();
                             setActiveState((prev) => ({
                               ...prev,
-                              decals: prev.decals.filter((d) => d.id !== dec.id),
+                              decals: ensureBaseDrawingLayer(
+                                prev.decals.filter((d) => d.id !== dec.id),
+                              ),
                             }));
                             if (selectedDecalId === dec.id) setSelectedDecalId(null);
                           }}
@@ -1959,12 +2561,12 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>
-                      </div>
+                      )}
                     </div>
-                  );
-                })}
-              </div>
-            )}
+                  </div>
+                );
+              })}
+            </div>
 
             {selectedDecal && (
               <DecalTypographyInspector
@@ -2116,7 +2718,7 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
             <div className="flex items-center gap-2">
               <label className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg text-slate-200 cursor-pointer transition-colors">
                 <Upload className="w-3.5 h-3.5 text-blue-400" />
-                <span>{aiSourceDataUrl ? 'Change Photo' : 'Upload Garment Photo'}</span>
+                <span>{aiSourceDataUrl ? 'Add Garment Photo Layer' : 'Upload Garment Photo'}</span>
                 <input
                   type="file"
                   accept="image/png,image/jpeg,image/webp"
@@ -2132,14 +2734,14 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
                     alt="Uploaded garment reference"
                     className="w-full h-full object-cover"
                   />
-                  {activeState.photoProjection?.torsoFront && (
+                  {activeAiLayer?.photoProjection?.torsoFront && (
                     <div
                       aria-hidden="true"
                       style={{
-                        left: `${activeState.photoProjection.torsoFront.sx * 100}%`,
-                        top: `${activeState.photoProjection.torsoFront.sy * 100}%`,
-                        width: `${activeState.photoProjection.torsoFront.sw * 100}%`,
-                        height: `${activeState.photoProjection.torsoFront.sh * 100}%`,
+                        left: `${activeAiLayer.photoProjection.torsoFront.sx * 100}%`,
+                        top: `${activeAiLayer.photoProjection.torsoFront.sy * 100}%`,
+                        width: `${activeAiLayer.photoProjection.torsoFront.sw * 100}%`,
+                        height: `${activeAiLayer.photoProjection.torsoFront.sh * 100}%`,
                       }}
                       className="absolute border border-emerald-400/90 pointer-events-none"
                     />
@@ -2164,7 +2766,12 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
                       onClick={() => {
                         setAiTargetMode(m.id);
                         if (aiSourceDataUrl) {
-                          void runLocalAITailor(aiSourceDataUrl, m.id, aiPromptNote);
+                          const targetLayerId =
+                            selectedDecal?.type === 'ai-garment' &&
+                            selectedDecal.photoProjection?.imageDataUrl === aiSourceDataUrl
+                              ? selectedDecal.id
+                              : undefined;
+                          void runLocalAITailor(aiSourceDataUrl, m.id, aiPromptNote, targetLayerId);
                         }
                       }}
                       className={`py-1 text-[11px] font-medium rounded transition-colors ${
@@ -2198,7 +2805,7 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
                   disabled={aiLoading}
                   className="w-full py-2 px-3 text-xs font-semibold bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white rounded-lg transition-colors"
                 >
-                  {aiLoading ? 'Segmenting & Fitting Cuts...' : 'Re-Fit Garment with Built-In AI'}
+                  {aiLoading ? 'Segmenting & Fitting Cuts...' : 'Re-Fit Garment Layer with AI'}
                 </button>
               </div>
             )}
@@ -2207,162 +2814,21 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
               <p className="text-[11px] text-red-300 leading-relaxed">{aiError}</p>
             )}
 
-            {activeState.photoProjection && (
-              <div className="pt-2 border-t border-slate-800/80 space-y-2">
-                <p className="text-[11px] text-slate-300 leading-relaxed">
-                  {activeState.photoProjection.tailoringNotes}
-                </p>
-
-                <div className="grid grid-cols-3 gap-2 text-[11px] text-slate-400">
-                  <label className="space-y-1">
-                    <div className="flex justify-between">
-                      <span>Scale</span>
-                      <span className="font-mono tabular-nums">
-                        {activeState.photoProjection.scaleAdjust.toFixed(2)}×
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.6}
-                      max={1.6}
-                      step={0.02}
-                      value={activeState.photoProjection.scaleAdjust}
-                      onChange={(e) =>
-                        setActiveState((prev) =>
-                          prev.photoProjection
-                            ? {
-                                ...prev,
-                                photoProjection: {
-                                  ...prev.photoProjection,
-                                  scaleAdjust: Number(e.target.value),
-                                },
-                              }
-                            : prev,
-                        )
-                      }
-                      className="w-full accent-blue-500 h-1.5 bg-slate-800 rounded"
-                    />
-                  </label>
-
-                  <label className="space-y-1">
-                    <div className="flex justify-between">
-                      <span>Shift X</span>
-                      <span className="font-mono tabular-nums">
-                        {activeState.photoProjection.offsetX}
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={-28}
-                      max={28}
-                      step={1}
-                      value={activeState.photoProjection.offsetX}
-                      onChange={(e) =>
-                        setActiveState((prev) =>
-                          prev.photoProjection
-                            ? {
-                                ...prev,
-                                photoProjection: {
-                                  ...prev.photoProjection,
-                                  offsetX: Number(e.target.value),
-                                },
-                              }
-                            : prev,
-                        )
-                      }
-                      className="w-full accent-blue-500 h-1.5 bg-slate-800 rounded"
-                    />
-                  </label>
-
-                  <label className="space-y-1">
-                    <div className="flex justify-between">
-                      <span>Shift Y</span>
-                      <span className="font-mono tabular-nums">
-                        {activeState.photoProjection.offsetY}
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={-32}
-                      max={32}
-                      step={1}
-                      value={activeState.photoProjection.offsetY}
-                      onChange={(e) =>
-                        setActiveState((prev) =>
-                          prev.photoProjection
-                            ? {
-                                ...prev,
-                                photoProjection: {
-                                  ...prev.photoProjection,
-                                  offsetY: Number(e.target.value),
-                                },
-                              }
-                            : prev,
-                        )
-                      }
-                      className="w-full accent-blue-500 h-1.5 bg-slate-800 rounded"
-                    />
-                  </label>
-                </div>
-
-                <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={activeState.photoProjection.removeBackground}
-                      onChange={(e) =>
-                        setActiveState((prev) =>
-                          prev.photoProjection
-                            ? {
-                                ...prev,
-                                photoProjection: {
-                                  ...prev.photoProjection,
-                                  removeBackground: e.target.checked,
-                                },
-                              }
-                            : prev,
-                        )
-                      }
-                      className="accent-blue-500"
-                    />
-                    <span>Knock out bg</span>
-                  </label>
-
-                  {activeState.photoProjection.removeBackground && (
-                    <input
-                      type="range"
-                      min={10}
-                      max={85}
-                      step={1}
-                      value={activeState.photoProjection.backgroundTolerance}
-                      onChange={(e) =>
-                        setActiveState((prev) =>
-                          prev.photoProjection
-                            ? {
-                                ...prev,
-                                photoProjection: {
-                                  ...prev.photoProjection,
-                                  backgroundTolerance: Number(e.target.value),
-                                },
-                              }
-                            : prev,
-                        )
-                      }
-                      title="Background knockout tolerance"
-                      className="w-20 accent-blue-500 h-1.5 bg-slate-800 rounded"
-                    />
-                  )}
-
+            {activeAiLayer && (
+              <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400">
+                <span>Added as layer: {activeAiLayer.label}</span>
+                {selectedDecalId !== activeAiLayer.id && (
                   <button
                     type="button"
-                    onClick={() =>
-                      setActiveState((prev) => ({ ...prev, photoProjection: undefined }))
-                    }
-                    className="text-slate-400 hover:text-red-300"
+                    onClick={() => {
+                      setSelectedDecalId(activeAiLayer.id);
+                      setActiveTool('select');
+                    }}
+                    className="text-blue-400 hover:text-blue-300 font-medium"
                   >
-                    Remove
+                    Edit Layer
                   </button>
-                </div>
+                )}
               </div>
             )}
           </div>
@@ -2703,8 +3169,20 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
           </div>
         </aside>
 
+        {/* Horizontal-only resize handle between Left Panel & Center Editor */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize left sidebar horizontally"
+          onPointerDown={(e) => startSidePanelResize('left', e)}
+          title="Drag left or right to resize sidebar"
+          className="hidden lg:flex w-1.5 shrink-0 cursor-col-resize items-center justify-center bg-slate-900/70 hover:bg-blue-500/40 active:bg-blue-500/60 border-r border-slate-800/80 transition-colors"
+        >
+          <div className="w-0.5 h-10 rounded-full bg-slate-700 pointer-events-none" />
+        </div>
+
         {/* CENTER PANEL: Advanced UV Image Editor */}
-        <section className="flex flex-col min-w-0 min-h-0 bg-[#090D14]">
+        <section className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#090D14]">
           {/* Row 1: Primary Paint / Smart Erase / Shape / Text Tools */}
           <div className="px-4 py-2 border-b border-slate-800/90 bg-[#0D131F] flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1">
@@ -3036,8 +3514,20 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
           </div>
         </section>
 
+        {/* Horizontal-only resize handle between Center Editor & Right 3D Panel */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize right preview panel horizontally"
+          onPointerDown={(e) => startSidePanelResize('right', e)}
+          title="Drag left or right to resize 3D preview panel"
+          className="hidden lg:flex w-1.5 shrink-0 cursor-col-resize items-center justify-center bg-slate-900/70 hover:bg-blue-500/40 active:bg-blue-500/60 border-l border-slate-800/80 transition-colors"
+        >
+          <div className="w-0.5 h-10 rounded-full bg-slate-700 pointer-events-none" />
+        </div>
+
         {/* RIGHT PANEL: Real-Time 3D Roblox R6 / R15 Avatar Preview */}
-        <aside className="border-l border-slate-800/90 bg-[#0B0F17] p-4 flex flex-col gap-3 min-h-[420px]">
+        <aside className="w-full lg:w-[var(--right-panel-w)] lg:shrink-0 border-t lg:border-t-0 lg:border-l border-slate-800/90 bg-[#0B0F17] p-4 flex flex-col gap-3 min-h-[420px] overflow-y-auto">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <h2 className="text-sm font-semibold text-slate-100">Live 3D Avatar Fit</h2>
@@ -3096,6 +3586,18 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
       <EditorShortcutsModal
         open={showShortcutsModal}
         onClose={() => setShowShortcutsModal(false)}
+      />
+
+      <SavedOutfitsModal
+        open={outfitsModalOpen}
+        outfits={savedOutfits}
+        currentName={`${shirtState.name || 'Outfit'}`}
+        loadedOutfitId={loadedOutfitId}
+        onClose={() => setOutfitsModalOpen(false)}
+        onSaveNew={(name) => void handleSaveOutfitNew(name)}
+        onOverwrite={(id, name) => void handleOverwriteOutfit(id, name)}
+        onLoad={(outfit) => void handleLoadOutfit(outfit)}
+        onDelete={(id) => void handleDeleteOutfit(id)}
       />
     </div>
   );

@@ -35,7 +35,52 @@ const STORE_NAME = 'workspace';
 const DB_KEY = 'latest';
 const REV_STORAGE_KEY = 'zenderbyte-sync-rev';
 const OPEN_TABS_STORAGE_KEY = 'zenderbyte-open-section-tabs';
+const LAST_BOOT_ID_KEY = 'zenderbyte-last-boot-id';
+const SETTINGS_STORAGE_KEY = 'zenderbyte-studio-settings';
 const TAB_TTL_MS = 4500;
+
+export interface StudioUiSettings {
+  leftPanelWidth: number;
+  rightPanelWidth: number;
+  coordPanelWidth: number;
+  maskExportWithTemplate: boolean;
+  mirrorSymmetry: boolean;
+  showRegionOutlines: boolean;
+  showPixelGrid: boolean;
+}
+
+export const DEFAULT_STUDIO_UI_SETTINGS: StudioUiSettings = {
+  leftPanelWidth: 345,
+  rightPanelWidth: 385,
+  coordPanelWidth: 420,
+  maskExportWithTemplate: true,
+  mirrorSymmetry: true,
+  showRegionOutlines: true,
+  showPixelGrid: false,
+};
+
+export function loadStudioSettings(): StudioUiSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_STUDIO_UI_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<StudioUiSettings>;
+    return {
+      ...DEFAULT_STUDIO_UI_SETTINGS,
+      ...parsed,
+    };
+  } catch {
+    return { ...DEFAULT_STUDIO_UI_SETTINGS };
+  }
+}
+
+export function saveStudioSettings(patch: Partial<StudioUiSettings>) {
+  try {
+    const merged = { ...loadStudioSettings(), ...patch };
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(merged));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function createTabId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -145,6 +190,69 @@ export async function loadSnapshotFromIndexedDb(): Promise<SyncedWorkspaceSnapsh
       resolve(null);
     }
   });
+}
+
+export async function clearSyncSnapshotInIndexedDb(): Promise<void> {
+  const db = await openSyncDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      store.delete(DB_KEY);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      db.close();
+      resolve();
+    }
+  });
+}
+
+let bootCheckPromise: Promise<{ resetToDefault: boolean; bootId: string | null }> | null = null;
+
+/**
+ * Checks the backend daemon's SERVER_BOOT_ID. Whenever the app comes up for the first time
+ * since the last daemon bootup, clears active session settings & transient sync cache so
+ * settings reset cleanly to defaults (while preserving Saved Outfits library).
+ */
+export function ensureDaemonBootSession(): Promise<{
+  resetToDefault: boolean;
+  bootId: string | null;
+}> {
+  if (bootCheckPromise) return bootCheckPromise;
+
+  bootCheckPromise = (async () => {
+    try {
+      const res = await fetch('/api/health', { cache: 'no-store' });
+      if (!res.ok) return { resetToDefault: false, bootId: null };
+      const data = (await res.json()) as { bootId?: string };
+      const serverBootId = typeof data.bootId === 'string' ? data.bootId : null;
+      if (!serverBootId) return { resetToDefault: false, bootId: null };
+
+      const lastBootId = localStorage.getItem(LAST_BOOT_ID_KEY);
+      if (lastBootId !== serverBootId) {
+        localStorage.setItem(LAST_BOOT_ID_KEY, serverBootId);
+        localStorage.removeItem(SETTINGS_STORAGE_KEY);
+        localStorage.removeItem(REV_STORAGE_KEY);
+        localStorage.removeItem(OPEN_TABS_STORAGE_KEY);
+        await clearSyncSnapshotInIndexedDb();
+        return { resetToDefault: true, bootId: serverBootId };
+      }
+
+      return { resetToDefault: false, bootId: serverBootId };
+    } catch {
+      return { resetToDefault: false, bootId: null };
+    }
+  })();
+
+  return bootCheckPromise;
 }
 
 export class StudioTabSyncClient {

@@ -59,9 +59,22 @@ export interface RegionStyle {
   secondaryColor: string;
 }
 
+export type DecalLayerType =
+  | 'base-paint'
+  | 'ai-garment'
+  | 'text'
+  | 'stripe'
+  | 'pocket'
+  | 'zipper'
+  | 'drawstrings'
+  | 'badge'
+  | 'image';
+
+export const BASE_DRAWING_LAYER_ID = 'layer-base-paint';
+
 export interface DecalItem {
   id: string;
-  type: 'text' | 'stripe' | 'pocket' | 'zipper' | 'drawstrings' | 'badge' | 'image';
+  type: DecalLayerType;
   label: string;
   x: number;
   y: number;
@@ -81,7 +94,84 @@ export interface DecalItem {
   opacity?: number;
   align?: 'left' | 'center' | 'right';
   imageDataUrl?: string;
+  photoProjection?: AIPhotoProjection;
+  badgeVariant?: 'crest' | 'zenderbyte';
+  lockedDelete?: boolean;
   visible: boolean;
+}
+
+export function createBaseDrawingLayer(): DecalItem {
+  return {
+    id: BASE_DRAWING_LAYER_ID,
+    type: 'base-paint',
+    label: 'Base Drawing',
+    x: 0,
+    y: 0,
+    width: TEMPLATE_WIDTH,
+    height: TEMPLATE_HEIGHT,
+    color: '#38BDF8',
+    opacity: 1,
+    lockedDelete: true,
+    visible: true,
+  };
+}
+
+export function ensureBaseDrawingLayer(decals: DecalItem[]): DecalItem[] {
+  if (decals.some((d) => d.type === 'base-paint' || d.id === BASE_DRAWING_LAYER_ID)) {
+    return decals.map((d) =>
+      d.type === 'base-paint' || d.id === BASE_DRAWING_LAYER_ID
+        ? { ...d, type: 'base-paint', lockedDelete: true }
+        : d,
+    );
+  }
+  return [createBaseDrawingLayer(), ...decals];
+}
+
+export function normalizeClothingStateLayers(state: ClothingProjectState): ClothingProjectState {
+  let nextDecals = ensureBaseDrawingLayer(state.decals || []).map((d) => {
+    if (d.id === 'decal-chest-badge' && !d.badgeVariant) {
+      return {
+        ...d,
+        label: 'ZenderByte Logo',
+        x: d.x === 312 ? 310 : d.x,
+        y: d.y === 102 ? 98 : d.y,
+        width: d.width === 28 ? 32 : d.width,
+        height: d.height === 28 ? 32 : d.height,
+        color: d.color === '#60A5FA' ? '#3b82f6' : d.color,
+        secondaryColor: !d.secondaryColor || d.secondaryColor === '#EFF6FF' ? '#141414' : d.secondaryColor,
+        badgeVariant: 'zenderbyte' as const,
+      };
+    }
+    return d;
+  });
+  let nextPhotoProj = state.photoProjection;
+
+  if (nextPhotoProj && !nextDecals.some((d) => d.type === 'ai-garment')) {
+    const baseIdx = nextDecals.findIndex((d) => d.type === 'base-paint');
+    const aiLayer: DecalItem = {
+      id: `decal-garment-${Date.now()}`,
+      type: 'ai-garment',
+      label: `${state.name || 'Garment'} Photo`,
+      x: 0,
+      y: 0,
+      width: TEMPLATE_WIDTH,
+      height: TEMPLATE_HEIGHT,
+      color: state.regions?.torso?.primaryColor ?? '#38BDF8',
+      opacity: nextPhotoProj.opacity ?? 1,
+      photoProjection: nextPhotoProj,
+      visible: true,
+    };
+    const copy = [...nextDecals];
+    copy.splice(Math.max(0, baseIdx + 1), 0, aiLayer);
+    nextDecals = copy;
+    nextPhotoProj = undefined;
+  }
+
+  return {
+    ...state,
+    decals: nextDecals,
+    photoProjection: nextPhotoProj,
+  };
 }
 
 export interface ClothingProjectState {
@@ -136,16 +226,18 @@ export function createDefaultClothingState(kind: ClothingKind): ClothingProjectS
         leftLimb: { pattern: 'solid', primaryColor: '#1E3A8A', secondaryColor: '#172554' },
       },
       decals: [
+        createBaseDrawingLayer(),
         {
           id: 'decal-chest-badge',
           type: 'badge',
-          label: 'Studio Emblem',
-          x: 312,
-          y: 102,
-          width: 28,
-          height: 28,
-          color: '#60A5FA',
-          secondaryColor: '#EFF6FF',
+          label: 'ZenderByte Logo',
+          x: 310,
+          y: 98,
+          width: 32,
+          height: 32,
+          color: '#3b82f6',
+          secondaryColor: '#141414',
+          badgeVariant: 'zenderbyte',
           visible: true,
         },
         {
@@ -193,6 +285,7 @@ export function createDefaultClothingState(kind: ClothingKind): ClothingProjectS
       leftLimb: { pattern: 'denim', primaryColor: '#1E293B', secondaryColor: '#334155' },
     },
     decals: [
+      createBaseDrawingLayer(),
       {
         id: 'decal-cargo-pocket-r',
         type: 'pocket',
@@ -256,6 +349,7 @@ export const OUTFIT_PRESETS: Array<{
         leftLimb: { pattern: 'solid', primaryColor: '#E2E8F0', secondaryColor: '#CBD5E1' },
       },
       decals: [
+        createBaseDrawingLayer(),
         {
           id: 'hoodie-strings',
           type: 'drawstrings',
@@ -304,6 +398,7 @@ export const OUTFIT_PRESETS: Array<{
         leftLimb: { pattern: 'plaid', primaryColor: '#065F46', secondaryColor: '#0F172A' },
       },
       decals: [
+        createBaseDrawingLayer(),
         {
           id: 'flannel-pocket-l',
           type: 'pocket',
@@ -341,6 +436,7 @@ export const OUTFIT_PRESETS: Array<{
         leftLimb: { pattern: 'solid', primaryColor: '#1E293B', secondaryColor: '#0F172A' },
       },
       decals: [
+        createBaseDrawingLayer(),
         {
           id: 'jersey-num',
           type: 'text',
@@ -383,7 +479,7 @@ export const OUTFIT_PRESETS: Array<{
         rightLimb: { pattern: 'denim', primaryColor: '#1E40AF', secondaryColor: '#1E3A8A' },
         leftLimb: { pattern: 'denim', primaryColor: '#1E40AF', secondaryColor: '#1E3A8A' },
       },
-      decals: [],
+      decals: [createBaseDrawingLayer()],
       showTemplateOverlay: true,
       templateOverlayOpacity: 0.28,
     }),
@@ -589,16 +685,62 @@ function drawDecal(ctx: CanvasRenderingContext2D, decal: DecalItem, loadedImages
     ctx.fillStyle = decal.color;
     ctx.fillText(textValue, anchorX, cy, decal.width);
   } else if (decal.type === 'badge') {
-    const r = Math.min(decal.width, decal.height) / 2;
-    ctx.fillStyle = decal.color;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = decal.secondaryColor || '#FFFFFF';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r * 0.65, 0, Math.PI * 2);
-    ctx.stroke();
+    const isZenderByte = decal.badgeVariant === 'zenderbyte' || decal.id === 'decal-chest-badge';
+    if (isZenderByte) {
+      const s = Math.min(decal.width, decal.height);
+      const scale = s / 64;
+      const ox = cx - s / 2;
+      const oy = cy - s / 2;
+      const rx = ox + 2 * scale;
+      const ry = oy + 2 * scale;
+      const rw = 60 * scale;
+      const rh = 60 * scale;
+      const rad = Math.min(rw / 2, 18 * scale);
+
+      const bgColor =
+        decal.secondaryColor && decal.secondaryColor !== '#EFF6FF'
+          ? decal.secondaryColor
+          : '#141414';
+      const ringColor =
+        decal.color && !(decal.id === 'decal-chest-badge' && !decal.badgeVariant && decal.color === '#60A5FA')
+          ? decal.color
+          : '#3b82f6';
+
+      ctx.beginPath();
+      ctx.moveTo(rx + rad, ry);
+      ctx.lineTo(rx + rw - rad, ry);
+      ctx.quadraticCurveTo(rx + rw, ry, rx + rw, ry + rad);
+      ctx.lineTo(rx + rw, ry + rh - rad);
+      ctx.quadraticCurveTo(rx + rw, ry + rh, rx + rw - rad, ry + rh);
+      ctx.lineTo(rx + rad, ry + rh);
+      ctx.quadraticCurveTo(rx, ry + rh, rx, ry + rh - rad);
+      ctx.lineTo(rx, ry + rad);
+      ctx.quadraticCurveTo(rx, ry, rx + rad, ry);
+      ctx.closePath();
+
+      ctx.fillStyle = bgColor;
+      ctx.fill();
+      ctx.strokeStyle = '#38383a';
+      ctx.lineWidth = Math.max(1.25, 2.2 * scale);
+      ctx.stroke();
+
+      ctx.strokeStyle = ringColor;
+      ctx.lineWidth = Math.max(2, 4.4 * scale);
+      ctx.beginPath();
+      ctx.arc(ox + 32 * scale, oy + 32 * scale, 20 * scale, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      const r = Math.min(decal.width, decal.height) / 2;
+      ctx.fillStyle = decal.color;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = decal.secondaryColor || '#FFFFFF';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 0.65, 0, Math.PI * 2);
+      ctx.stroke();
+    }
   } else if (decal.type === 'pocket') {
     ctx.fillStyle = decal.color;
     ctx.fillRect(decal.x, decal.y, decal.width, decal.height);
@@ -751,11 +893,12 @@ function applyCutPresetAlphaMasks(ctx: CanvasRenderingContext2D, state: Clothing
 }
 
 function drawTrimAccents(ctx: CanvasRenderingContext2D, state: ClothingProjectState) {
-  const torsoHasBase = state.regions.torso.pattern !== 'transparent' || Boolean(state.photoProjection);
-  const rightHasBase =
-    state.regions.rightLimb.pattern !== 'transparent' || Boolean(state.photoProjection);
-  const leftHasBase =
-    state.regions.leftLimb.pattern !== 'transparent' || Boolean(state.photoProjection);
+  const hasPhotoLayer =
+    Boolean(state.photoProjection) ||
+    state.decals.some((d) => d.type === 'ai-garment' && d.visible && Boolean(d.photoProjection));
+  const torsoHasBase = state.regions.torso.pattern !== 'transparent' || hasPhotoLayer;
+  const rightHasBase = state.regions.rightLimb.pattern !== 'transparent' || hasPhotoLayer;
+  const leftHasBase = state.regions.leftLimb.pattern !== 'transparent' || hasPhotoLayer;
 
   // Draw collar rim or cuff trims before alpha mask cuts them cleanly
   if (state.showCollar && state.kind === 'shirt' && torsoHasBase) {
@@ -984,13 +1127,13 @@ function drawCroppedBoxIntoUV(
   ctx.restore();
 }
 
-function drawPhotoProjectionLayer(
+function drawPhotoProjectionForData(
   ctx: CanvasRenderingContext2D,
   state: ClothingProjectState,
+  proj: AIPhotoProjection,
   loadedDecalImages: Map<string, HTMLImageElement>,
 ) {
-  const proj = state.photoProjection;
-  if (!proj || proj.opacity <= 0) return;
+  if (proj.opacity <= 0) return;
   const img = loadedDecalImages.get(proj.imageDataUrl);
   if (!img || !img.complete) return;
 
@@ -1090,6 +1233,7 @@ function drawPhotoProjectionLayer(
 }
 
 let offscreenGradeCanvas: HTMLCanvasElement | null = null;
+let offscreenLayerScratchCanvas: HTMLCanvasElement | null = null;
 
 /**
  * Renders the complete pre-layered 585x559 Roblox clothing texture onto a target canvas.
@@ -1159,16 +1303,13 @@ export function renderPreLayeredClothing(
     fillPatternRect(drawTargetCtx, r, state.regions[r.group]);
   }
 
-  // Layer 1A: AI Tailored Real-Life Photo Projection (mapped per body part)
-  drawPhotoProjectionLayer(drawTargetCtx, state, loadedDecalImages);
+  // Legacy photoProjection fallback if state wasn't normalized
+  if (state.photoProjection) {
+    drawPhotoProjectionForData(drawTargetCtx, state, state.photoProjection, loadedDecalImages);
+  }
 
   // Layer 1B: Trim accents (collar, cuffs, waistband)
   drawTrimAccents(drawTargetCtx, state);
-
-  // Layer 1C: User's freehand Brush/Shape/Fill Paint layer (composited inside UV cuts)
-  if (paintCanvas) {
-    drawTargetCtx.drawImage(paintCanvas, 0, 0);
-  }
 
   // Layer 2: Procedural Fabric Shading & Seams (source-atop preserves 100% transparency on bare regions)
   drawTargetCtx.save();
@@ -1196,7 +1337,7 @@ export function renderPreLayeredClothing(
   }
   ctx.clip();
 
-  // Layer 2B: User's Cut Eraser & Smart Eraser Transparency Mask
+  // Apply Cut / Smart-Eraser transparency mask to base fabric layer
   if (eraserMaskCanvas) {
     ctx.save();
     ctx.globalCompositeOperation = 'destination-out';
@@ -1204,9 +1345,48 @@ export function renderPreLayeredClothing(
     ctx.restore();
   }
 
-  // Layer 3: Graphic Decals (Logos, Text, Pockets, Zippers, Strings)
-  for (const decal of state.decals) {
-    drawDecal(ctx, decal, loadedDecalImages);
+  // Layer Stack (Bottom to Top): Base Drawing, Uploaded Garment Photo layers, Decals & Typography
+  const orderedLayers = ensureBaseDrawingLayer(state.decals);
+  for (const layer of orderedLayers) {
+    if (!layer.visible) continue;
+
+    if (layer.type === 'base-paint') {
+      if (!paintCanvas) continue;
+      ctx.save();
+      if (typeof layer.opacity === 'number') {
+        ctx.globalAlpha = Math.max(0.05, Math.min(1, layer.opacity));
+      }
+      ctx.drawImage(paintCanvas, layer.x, layer.y);
+      ctx.restore();
+    } else if (layer.type === 'ai-garment' && layer.photoProjection) {
+      if (!offscreenLayerScratchCanvas) {
+        offscreenLayerScratchCanvas = document.createElement('canvas');
+        offscreenLayerScratchCanvas.width = TEMPLATE_WIDTH;
+        offscreenLayerScratchCanvas.height = TEMPLATE_HEIGHT;
+      }
+      const lCtx = offscreenLayerScratchCanvas.getContext('2d');
+      if (lCtx) {
+        lCtx.clearRect(0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT);
+        drawPhotoProjectionForData(lCtx, state, layer.photoProjection, loadedDecalImages);
+        if (eraserMaskCanvas) {
+          lCtx.save();
+          lCtx.globalCompositeOperation = 'destination-out';
+          lCtx.drawImage(eraserMaskCanvas, 0, 0);
+          lCtx.restore();
+        }
+        ctx.save();
+        if (typeof layer.opacity === 'number') {
+          ctx.globalAlpha = Math.max(0.05, Math.min(1, layer.opacity));
+        }
+        if (hasFilter) {
+          ctx.filter = `brightness(${adj.brightness}%) contrast(${adj.contrast}%) saturate(${adj.saturation}%) hue-rotate(${adj.hueRotate}deg)`;
+        }
+        ctx.drawImage(offscreenLayerScratchCanvas, layer.x, layer.y);
+        ctx.restore();
+      }
+    } else {
+      drawDecal(ctx, layer, loadedDecalImages);
+    }
   }
 
   // Layer 3B: Apply neck, sleeve, crop, and shorts transparent cutouts in the image itself
@@ -1238,9 +1418,21 @@ export function applySmartEraserAt(params: {
   mode: 'brush' | 'wand';
   brushRadius: number;
   targetColor?: [number, number, number];
+  paintOffsetX?: number;
+  paintOffsetY?: number;
 }): [number, number, number] | null {
-  const { sampleCanvas, paintCanvas, maskCanvas, startX, startY, tolerance, mode, brushRadius } =
-    params;
+  const {
+    sampleCanvas,
+    paintCanvas,
+    maskCanvas,
+    startX,
+    startY,
+    tolerance,
+    mode,
+    brushRadius,
+    paintOffsetX = 0,
+    paintOffsetY = 0,
+  } = params;
 
   const region = ROBLOX_UV_REGIONS.find(
     (r) => startX >= r.x && startX < r.x + r.w && startY >= r.y && startY < r.y + r.h,
@@ -1264,6 +1456,14 @@ export function applySmartEraserAt(params: {
   const mImg = mCtx.getImageData(0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT);
   const pData = pImg.data;
   const mData = mImg.data;
+
+  const clearPaintPixelAt = (x: number, y: number) => {
+    const px = Math.round(x - paintOffsetX);
+    const py = Math.round(y - paintOffsetY);
+    if (px >= 0 && px < TEMPLATE_WIDTH && py >= 0 && py < TEMPLATE_HEIGHT) {
+      pData[(py * TEMPLATE_WIDTH + px) * 4 + 3] = 0;
+    }
+  };
 
   const matches = (x: number, y: number) => {
     const off = (y * TEMPLATE_WIDTH + x) * 4;
@@ -1289,7 +1489,7 @@ export function applySmartEraserAt(params: {
         if (dx * dx + dy * dy > radSq) continue;
         if (matches(x, y)) {
           const off = (y * TEMPLATE_WIDTH + x) * 4;
-          pData[off + 3] = 0;
+          clearPaintPixelAt(x, y);
           mData[off] = 0;
           mData[off + 1] = 0;
           mData[off + 2] = 0;
@@ -1323,7 +1523,7 @@ export function applySmartEraserAt(params: {
       const cx = curr % TEMPLATE_WIDTH;
       const cy = Math.floor(curr / TEMPLATE_WIDTH);
       const off = curr * 4;
-      pData[off + 3] = 0;
+      clearPaintPixelAt(cx, cy);
       mData[off] = 0;
       mData[off + 1] = 0;
       mData[off + 2] = 0;
@@ -1352,8 +1552,20 @@ export function applyBucketFillAt(params: {
   startY: number;
   fillHex: string;
   tolerance: number;
+  paintOffsetX?: number;
+  paintOffsetY?: number;
 }): boolean {
-  const { sampleCanvas, paintCanvas, maskCanvas, startX, startY, fillHex, tolerance } = params;
+  const {
+    sampleCanvas,
+    paintCanvas,
+    maskCanvas,
+    startX,
+    startY,
+    fillHex,
+    tolerance,
+    paintOffsetX = 0,
+    paintOffsetY = 0,
+  } = params;
   const region = ROBLOX_UV_REGIONS.find(
     (r) => startX >= r.x && startX < r.x + r.w && startY >= r.y && startY < r.y + r.h,
   );
@@ -1412,10 +1624,15 @@ export function applyBucketFillAt(params: {
     const cx = curr % TEMPLATE_WIDTH;
     const cy = Math.floor(curr / TEMPLATE_WIDTH);
     const off = curr * 4;
-    pData[off] = fillR;
-    pData[off + 1] = fillG;
-    pData[off + 2] = fillB;
-    pData[off + 3] = 255;
+    const px = Math.round(cx - paintOffsetX);
+    const py = Math.round(cy - paintOffsetY);
+    if (px >= 0 && px < TEMPLATE_WIDTH && py >= 0 && py < TEMPLATE_HEIGHT) {
+      const pOff = (py * TEMPLATE_WIDTH + px) * 4;
+      pData[pOff] = fillR;
+      pData[pOff + 1] = fillG;
+      pData[pOff + 2] = fillB;
+      pData[pOff + 3] = 255;
+    }
     mData[off + 3] = 0; // Restore opacity under filled area
 
     pushIfMatch(cx + 1, cy);

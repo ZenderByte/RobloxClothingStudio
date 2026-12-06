@@ -83,41 +83,50 @@ function applyRobloxBoxUVs(
   uvAttr.needsUpdate = true;
 }
 
-function createRobloxHeadTexture(skinHex: string): THREE.CanvasTexture {
+function createRobloxHeadTexture(skinHex: string, anisotropy = 1): THREE.CanvasTexture {
+  // Circumference (2 * pi * 0.58 = 3.644) vs height (1.08) has a ~3.374:1 aspect ratio
+  const width = 864;
+  const height = 256;
+  const cx = width / 2;
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
+  canvas.width = width;
+  canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (ctx) {
     ctx.fillStyle = skinHex;
-    ctx.fillRect(0, 0, 256, 256);
+    ctx.fillRect(0, 0, width, height);
 
-    // Classic minimal studio eyes & smirk
+    // Classic minimal studio eyes centered on front arc (u = 0.5)
     ctx.fillStyle = '#0F172A';
     ctx.beginPath();
-    ctx.ellipse(94, 108, 10, 15, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx - 36, 104, 11, 16, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.beginPath();
-    ctx.ellipse(162, 108, 10, 15, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx + 36, 104, 11, 16, 0, 0, Math.PI * 2);
     ctx.fill();
 
     // Specular eye highlights
     ctx.fillStyle = '#FFFFFF';
     ctx.beginPath();
-    ctx.arc(97, 102, 3.2, 0, Math.PI * 2);
-    ctx.arc(165, 102, 3.2, 0, Math.PI * 2);
+    ctx.arc(cx - 33, 97, 3.5, 0, Math.PI * 2);
+    ctx.arc(cx + 39, 97, 3.5, 0, Math.PI * 2);
     ctx.fill();
 
-    // Subtle smile
+    // Classic balanced Roblox smile
     ctx.strokeStyle = '#0F172A';
-    ctx.lineWidth = 6;
+    ctx.lineWidth = 6.5;
     ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.arc(128, 134, 28, 0.25 * Math.PI, 0.75 * Math.PI);
+    ctx.arc(cx, 134, 30, 0.22 * Math.PI, 0.78 * Math.PI);
     ctx.stroke();
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.anisotropy = anisotropy;
+  tex.needsUpdate = true;
   return tex;
 }
 
@@ -305,20 +314,24 @@ export const Roblox3DAssetViewport: React.FC<Roblox3DAssetViewportProps> = ({
     torsoArmTex: THREE.CanvasTexture | null;
     legTex: THREE.CanvasTexture | null;
     headMat: THREE.MeshStandardMaterial | null;
+    headCapMat: THREE.MeshStandardMaterial | null;
     torsoArmMat: THREE.MeshStandardMaterial | null;
     legMat: THREE.MeshStandardMaterial | null;
     avatarGroup: THREE.Group | null;
     assetGroup: THREE.Group | null;
     scene: THREE.Scene | null;
+    maxAnisotropy: number;
   }>({
     torsoArmTex: null,
     legTex: null,
     headMat: null,
+    headCapMat: null,
     torsoArmMat: null,
     legMat: null,
     avatarGroup: null,
     assetGroup: null,
     scene: null,
+    maxAnisotropy: 1,
   });
 
   // Update clothing canvas textures dynamically without recreating WebGL context
@@ -329,8 +342,9 @@ export const Roblox3DAssetViewport: React.FC<Roblox3DAssetViewportProps> = ({
       const tex = new THREE.CanvasTexture(torsoArmCanvas);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.generateMipmaps = false;
-      tex.magFilter = THREE.NearestFilter;
+      tex.magFilter = THREE.LinearFilter;
       tex.minFilter = THREE.LinearFilter;
+      tex.anisotropy = refs.maxAnisotropy;
       tex.needsUpdate = true;
       refs.torsoArmTex = tex;
       refs.torsoArmMat.map = tex;
@@ -341,8 +355,9 @@ export const Roblox3DAssetViewport: React.FC<Roblox3DAssetViewportProps> = ({
       const tex = new THREE.CanvasTexture(legCanvas);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.generateMipmaps = false;
-      tex.magFilter = THREE.NearestFilter;
+      tex.magFilter = THREE.LinearFilter;
       tex.minFilter = THREE.LinearFilter;
+      tex.anisotropy = refs.maxAnisotropy;
       tex.needsUpdate = true;
       refs.legTex = tex;
       refs.legMat.map = tex;
@@ -355,10 +370,14 @@ export const Roblox3DAssetViewport: React.FC<Roblox3DAssetViewportProps> = ({
     const refs = sceneObjectsRef.current;
     if (refs.headMat) {
       const oldMap = refs.headMat.map;
-      const newMap = createRobloxHeadTexture(skinHex);
+      const newMap = createRobloxHeadTexture(skinHex, refs.maxAnisotropy);
       refs.headMat.map = newMap;
       refs.headMat.needsUpdate = true;
       if (oldMap) oldMap.dispose();
+    }
+    if (refs.headCapMat) {
+      refs.headCapMat.color.set(skinHex);
+      refs.headCapMat.needsUpdate = true;
     }
   }, [skinHex]);
 
@@ -526,6 +545,8 @@ export const Roblox3DAssetViewport: React.FC<Roblox3DAssetViewportProps> = ({
     // Build Roblox Avatar Rig with exact 585x559 UV coordinates
     const avatarGroup = new THREE.Group();
 
+    const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy() || 1);
+
     const torsoArmMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.72,
@@ -537,7 +558,12 @@ export const Roblox3DAssetViewport: React.FC<Roblox3DAssetViewportProps> = ({
       metalness: 0.04,
     });
     const headMat = new THREE.MeshStandardMaterial({
-      map: createRobloxHeadTexture(skinHex),
+      map: createRobloxHeadTexture(skinHex, maxAnisotropy),
+      roughness: 0.55,
+      metalness: 0.02,
+    });
+    const headCapMat = new THREE.MeshStandardMaterial({
+      color: skinHex,
       roughness: 0.55,
       metalness: 0.02,
     });
@@ -546,8 +572,9 @@ export const Roblox3DAssetViewport: React.FC<Roblox3DAssetViewportProps> = ({
       const tex = new THREE.CanvasTexture(torsoArmCanvas);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.generateMipmaps = false;
-      tex.magFilter = THREE.NearestFilter;
+      tex.magFilter = THREE.LinearFilter;
       tex.minFilter = THREE.LinearFilter;
+      tex.anisotropy = maxAnisotropy;
       tex.needsUpdate = true;
       torsoArmMat.map = tex;
       sceneObjectsRef.current.torsoArmTex = tex;
@@ -556,8 +583,9 @@ export const Roblox3DAssetViewport: React.FC<Roblox3DAssetViewportProps> = ({
       const tex = new THREE.CanvasTexture(legCanvas);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.generateMipmaps = false;
-      tex.magFilter = THREE.NearestFilter;
+      tex.magFilter = THREE.LinearFilter;
       tex.minFilter = THREE.LinearFilter;
+      tex.anisotropy = maxAnisotropy;
       tex.needsUpdate = true;
       legMat.map = tex;
       sceneObjectsRef.current.legTex = tex;
@@ -577,9 +605,12 @@ export const Roblox3DAssetViewport: React.FC<Roblox3DAssetViewportProps> = ({
     torsoMesh.position.set(0, 3.0, 0);
     torsoMesh.castShadow = true;
 
-    // Head (Cylinder-ish beveled Roblox Head: cylinder + cap or crisp bevel box)
-    const headMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.62, 1.08, 24), headMat);
-    headMesh.rotation.y = Math.PI * 0.5;
+    // Head: separate side face material & solid skin cap materials so no face renders on top/bottom caps
+    const headMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.58, 0.58, 1.08, 32),
+      [headMat, headCapMat, headCapMat],
+    );
+    headMesh.rotation.y = Math.PI;
     headMesh.position.set(0, 4.58, 0);
     headMesh.castShadow = true;
 
@@ -661,11 +692,13 @@ export const Roblox3DAssetViewport: React.FC<Roblox3DAssetViewportProps> = ({
     sceneObjectsRef.current = {
       ...sceneObjectsRef.current,
       headMat,
+      headCapMat,
       torsoArmMat,
       legMat,
       avatarGroup,
       assetGroup,
       scene,
+      maxAnisotropy,
     };
 
     if (!isSoftwareGl) {
@@ -748,7 +781,7 @@ export const Roblox3DAssetViewport: React.FC<Roblox3DAssetViewportProps> = ({
       lArmPivot.rotation.z = THREE.MathUtils.damp(lArmPivot.rotation.z, targetLArmZ, 10, delta);
       rLegPivot.rotation.x = THREE.MathUtils.damp(rLegPivot.rotation.x, targetRLegX, 10, delta);
       lLegPivot.rotation.x = THREE.MathUtils.damp(lLegPivot.rotation.x, targetLLegX, 10, delta);
-      headMesh.rotation.y = THREE.MathUtils.damp(headMesh.rotation.y, Math.PI * 0.5 + targetHeadY, 6, delta);
+      headMesh.rotation.y = THREE.MathUtils.damp(headMesh.rotation.y, Math.PI + targetHeadY, 6, delta);
 
       if (assetGroup.visible) {
         assetGroup.rotation.y += delta * 0.45;
@@ -820,11 +853,16 @@ export const Roblox3DAssetViewport: React.FC<Roblox3DAssetViewportProps> = ({
       scene.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.geometry.dispose();
-          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-          else obj.material.dispose();
+          const disposeMat = (m: THREE.Material) => {
+            if ('map' in m && m.map instanceof THREE.Texture) m.map.dispose();
+            m.dispose();
+          };
+          if (Array.isArray(obj.material)) obj.material.forEach(disposeMat);
+          else disposeMat(obj.material);
         }
       });
 
+      if (scene.environment) scene.environment.dispose();
       renderer.dispose();
       if (renderer.domElement.parentElement === container) {
         container.removeChild(renderer.domElement);

@@ -14,6 +14,7 @@ dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const SERVER_BOOT_ID = `boot-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
 const SHIRT_TEMPLATE_PATH = path.resolve(
   __dirname,
@@ -334,9 +335,9 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
 
-  // Health endpoint
+  // Health & Daemon Boot ID endpoint
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, timestamp: new Date().toISOString() });
+    res.json({ ok: true, bootId: SERVER_BOOT_ID, timestamp: new Date().toISOString() });
   });
 
   // Load bundled Roblox Classic Clothing Template PNGs directly from disk

@@ -8,7 +8,11 @@ import {
   type ExtractedTemplatesPayload,
   type UVRegion,
 } from '../types/roblox';
-import { isSectionOpenInAnyTab } from '../utils/tabSync';
+import {
+  isSectionOpenInAnyTab,
+  loadStudioSettings,
+  saveStudioSettings,
+} from '../utils/tabSync';
 
 interface TemplateInspectorViewProps {
   payload: ExtractedTemplatesPayload | null;
@@ -27,6 +31,35 @@ export const TemplateInspectorView: React.FC<TemplateInspectorViewProps> = ({
 }) => {
   const [inspectKind, setInspectKind] = useState<ClothingKind>('shirt');
   const [hoveredRegion, setHoveredRegion] = useState<UVRegion | null>(null);
+  const [coordPanelWidth, setCoordPanelWidth] = useState<number>(() =>
+    loadStudioSettings().coordPanelWidth,
+  );
+
+  const startCoordResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = coordPanelWidth;
+    let latestWidth = startWidth;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = startX - ev.clientX;
+      latestWidth = Math.max(260, Math.min(640, startWidth + dx));
+      setCoordPanelWidth(latestWidth);
+    };
+
+    const onUp = () => {
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      saveStudioSettings({ coordPanelWidth: latestWidth });
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   const activeTemplate = payload?.templates[inspectKind];
 
@@ -72,9 +105,12 @@ export const TemplateInspectorView: React.FC<TemplateInspectorViewProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-[1fr_420px] gap-6 items-start">
+      <div
+        className="flex flex-col lg:flex-row gap-4 lg:gap-0 items-start"
+        style={{ '--coord-panel-w': `${coordPanelWidth}px` } as React.CSSProperties}
+      >
         {/* Extracted Template Image + Interactive 18-Cut Map */}
-        <div className="rounded-xl border border-slate-800 bg-[#111827] p-5 space-y-4">
+        <div className="flex-1 min-w-0 w-full rounded-xl border border-slate-800 bg-[#111827] p-5 space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1 p-1 bg-slate-900 rounded-lg border border-slate-800">
               {(['shirt', 'pants'] as ClothingKind[]).map((k) => (
@@ -170,8 +206,20 @@ export const TemplateInspectorView: React.FC<TemplateInspectorViewProps> = ({
           </div>
         </div>
 
+        {/* Horizontal Left/Right Resize Splitter */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize coordinate panel horizontally"
+          onPointerDown={startCoordResize}
+          title="Drag left or right to resize"
+          className="hidden lg:flex w-3 self-stretch cursor-col-resize items-center justify-center group select-none shrink-0"
+        >
+          <div className="w-1 h-16 rounded-full bg-slate-800 group-hover:bg-blue-500 transition-colors" />
+        </div>
+
         {/* Exact Pixel Cut Coordinate Table */}
-        <div className="rounded-xl border border-slate-800 bg-[#111827] overflow-hidden">
+        <div className="w-full lg:w-[var(--coord-panel-w)] shrink-0 rounded-xl border border-slate-800 bg-[#111827] overflow-hidden">
           <div className="p-4 border-b border-slate-800">
             <h2 className="text-sm font-semibold text-slate-100">
               Pre-Layered UV Cut Coordinates
