@@ -169,3 +169,10 @@ export interface TelemetrySample {
   vramMb: number;
   bandwidthMbps: number;
 }
+
+export interface ImageAdjustments {
+  brightness: number; // 50..150 (100 = normal)
+  contrast: number; // 50..150 (100 = normal)
+  saturation: number; // 0..200 (100 = normal)
+  hueRotate: number; // -180..180 degrees
+}

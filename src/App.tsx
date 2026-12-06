@@ -1,11 +1,29 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { TopBar, type WorkspaceTab } from './components/TopBar';
 import { ClassicClothingEditor } from './components/ClassicClothingEditor';
 import { AssetTrackerDashboard } from './components/AssetTrackerDashboard';
 import { TemplateInspectorView } from './components/TemplateInspectorView';
-import type { ExtractedTemplatesPayload } from './types/roblox';
+import {
+  ROBLOX_UV_REGIONS,
+  type ClothingKind,
+  type ExtractedTemplatesPayload,
+} from './types/roblox';
 
 export default function App() {
+  const sectionFocus = useMemo(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('mode') !== 'section') return undefined;
+    const rawKind = params.get('kind');
+    const rawRegion = params.get('region');
+    if ((rawKind !== 'shirt' && rawKind !== 'pants') || !rawRegion) return undefined;
+    const regionExists = ROBLOX_UV_REGIONS.some((r) => r.id === rawRegion);
+    if (!regionExists) return undefined;
+    return {
+      kind: rawKind as ClothingKind,
+      regionId: rawRegion,
+    };
+  }, []);
+
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('studio');
   const [templatesPayload, setTemplatesPayload] =
     useState<ExtractedTemplatesPayload | null>(null);
@@ -14,6 +32,14 @@ export default function App() {
 
   const [exportTrigger, setExportTrigger] = useState(0);
   const [trackModalTrigger, setTrackModalTrigger] = useState(0);
+
+  useEffect(() => {
+    if (!sectionFocus) return;
+    const reg = ROBLOX_UV_REGIONS.find((r) => r.id === sectionFocus.regionId);
+    if (reg) {
+      document.title = `${reg.label} (${sectionFocus.kind === 'shirt' ? 'Shirt' : 'Pants'}) — ZENDERBYTE`;
+    }
+  }, [sectionFocus]);
 
   const fetchOfficialTemplates = useCallback(async (forceRefresh = false) => {
     setTemplatesLoading(true);
@@ -70,6 +96,7 @@ export default function App() {
             templatesError={templatesError}
             onRefreshTemplates={() => fetchOfficialTemplates(true)}
             exportTrigger={exportTrigger}
+            sectionFocus={sectionFocus}
           />
         )}
 

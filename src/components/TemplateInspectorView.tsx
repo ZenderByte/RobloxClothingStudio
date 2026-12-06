@@ -8,6 +8,7 @@ import {
   type ExtractedTemplatesPayload,
   type UVRegion,
 } from '../types/roblox';
+import { isSectionOpenInAnyTab } from '../utils/tabSync';
 
 interface TemplateInspectorViewProps {
   payload: ExtractedTemplatesPayload | null;
@@ -132,6 +133,30 @@ export const TemplateInspectorView: React.FC<TemplateInspectorViewProps> = ({
                         strokeWidth={isHovered ? 2 : 1}
                         onMouseEnter={() => setHoveredRegion(r)}
                         onMouseLeave={() => setHoveredRegion(null)}
+                        onDoubleClick={() => {
+                          const params = new URLSearchParams(window.location.search);
+                          if (
+                            params.get('mode') === 'section' &&
+                            params.get('kind') === inspectKind &&
+                            params.get('region') === r.id
+                          ) {
+                            return;
+                          }
+                          if (isSectionOpenInAnyTab(inspectKind, r.id)) {
+                            return;
+                          }
+                          const url = new URL(window.location.href);
+                          url.searchParams.set('mode', 'section');
+                          url.searchParams.set('kind', inspectKind);
+                          url.searchParams.set('region', r.id);
+                          const a = document.createElement('a');
+                          a.href = url.toString();
+                          a.target = '_blank';
+                          a.rel = 'noopener noreferrer';
+                          document.body.appendChild(a);
+                          a.click();
+                          document.body.removeChild(a);
+                        }}
                         className="cursor-crosshair"
                       />
                     );

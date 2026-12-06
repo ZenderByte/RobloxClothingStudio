@@ -5,9 +5,28 @@ import {
   type AIPhotoProjection,
   type BodyGroupId,
   type ClothingKind,
+  type ImageAdjustments,
   type NormalizedCropBox,
   type UVRegion,
 } from '../types/roblox';
+
+export const DEFAULT_IMAGE_ADJUSTMENTS: ImageAdjustments = {
+  brightness: 100,
+  contrast: 100,
+  saturation: 100,
+  hueRotate: 0,
+};
+
+export const STUDIO_FONTS: Array<{ id: string; label: string; css: string }> = [
+  { id: 'plus-jakarta', label: 'Modern Sans', css: '"Plus Jakarta Sans", sans-serif' },
+  { id: 'dm-sans', label: 'Clean UI', css: '"DM Sans", sans-serif' },
+  { id: 'anton', label: 'Varsity Block', css: '"Anton", Impact, sans-serif' },
+  { id: 'bebas', label: 'Tall Athletic', css: '"Bebas Neue", sans-serif' },
+  { id: 'jetbrains', label: 'Tech Mono', css: '"JetBrains Mono", monospace' },
+  { id: 'playfair', label: 'Editorial Serif', css: '"Playfair Display", Georgia, serif' },
+  { id: 'marker', label: 'Street Marker', css: '"Permanent Marker", cursive' },
+  { id: 'pixel', label: 'Retro Arcade', css: '"Press Start 2P", monospace' },
+];
 
 export type ShirtCutPreset =
   | 'long-sleeve'
@@ -22,6 +41,7 @@ export type PantsCutPreset = 'full-pants' | 'shorts' | 'joggers' | 'cargo';
 export type CutPreset = ShirtCutPreset | PantsCutPreset;
 
 export type FabricPattern =
+  | 'transparent'
   | 'solid'
   | 'gradient'
   | 'stripes-h'
@@ -50,6 +70,16 @@ export interface DecalItem {
   color: string;
   secondaryColor?: string;
   text?: string;
+  fontFamily?: string;
+  fontSize?: number;
+  fontWeight?: '400' | '600' | '700' | '800';
+  italic?: boolean;
+  letterSpacing?: number;
+  strokeColor?: string;
+  strokeWidth?: number;
+  rotation?: number;
+  opacity?: number;
+  align?: 'left' | 'center' | 'right';
   imageDataUrl?: string;
   visible: boolean;
 }
@@ -67,6 +97,7 @@ export interface ClothingProjectState {
   regions: Record<BodyGroupId, RegionStyle>;
   decals: DecalItem[];
   photoProjection?: AIPhotoProjection;
+  adjustments?: ImageAdjustments;
   showTemplateOverlay: boolean;
   templateOverlayOpacity: number;
 }
@@ -127,9 +158,20 @@ export function createDefaultClothingState(kind: ClothingKind): ClothingProjectS
           height: 28,
           color: '#F8FAFC',
           text: 'ZENDERBYTE',
+          fontFamily: '"Plus Jakarta Sans", sans-serif',
+          fontSize: 18,
+          fontWeight: '800',
+          italic: true,
+          letterSpacing: 0.5,
+          strokeColor: '#0F172A',
+          strokeWidth: 0,
+          rotation: 0,
+          opacity: 1,
+          align: 'center',
           visible: true,
         },
       ],
+      adjustments: { ...DEFAULT_IMAGE_ADJUSTMENTS },
       showTemplateOverlay: true,
       templateOverlayOpacity: 0.32,
     };
@@ -176,6 +218,7 @@ export function createDefaultClothingState(kind: ClothingKind): ClothingProjectS
         visible: true,
       },
     ],
+    adjustments: { ...DEFAULT_IMAGE_ADJUSTMENTS },
     showTemplateOverlay: true,
     templateOverlayOpacity: 0.32,
   };
@@ -355,6 +398,10 @@ function fillPatternRect(
   const { x, y, w, h } = region;
   const { pattern, primaryColor, secondaryColor } = style;
 
+  if (pattern === 'transparent') {
+    return;
+  }
+
   ctx.fillStyle = primaryColor;
   ctx.fillRect(x, y, w, h);
 
@@ -496,16 +543,52 @@ function drawShadingLayer(
 function drawDecal(ctx: CanvasRenderingContext2D, decal: DecalItem, loadedImages: Map<string, HTMLImageElement>) {
   if (!decal.visible) return;
   ctx.save();
-  if (decal.type === 'text' && decal.text) {
-    ctx.fillStyle = decal.color;
-    const fontSize = Math.max(10, Math.min(34, Math.round(decal.height * 0.75)));
-    ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
-    ctx.textAlign = 'center';
+
+  const cx = decal.x + decal.width / 2;
+  const cy = decal.y + decal.height / 2;
+  if (typeof decal.opacity === 'number') {
+    ctx.globalAlpha = Math.max(0.05, Math.min(1, decal.opacity));
+  }
+  if (decal.rotation && Math.abs(decal.rotation) > 0.1) {
+    ctx.translate(cx, cy);
+    ctx.rotate((decal.rotation * Math.PI) / 180);
+    ctx.translate(-cx, -cy);
+  }
+
+  if (decal.type === 'text' && decal.text !== undefined) {
+    const fontSize = Math.max(7, Math.min(72, Math.round(decal.fontSize ?? decal.height * 0.72)));
+    const weight = decal.fontWeight || '700';
+    const italic = decal.italic ? 'italic ' : '';
+    const family = decal.fontFamily || '"Plus Jakarta Sans", sans-serif';
+    ctx.font = `${italic}${weight} ${fontSize}px ${family}`;
+    const align = decal.align || 'center';
+    ctx.textAlign = align;
     ctx.textBaseline = 'middle';
-    ctx.fillText(decal.text, decal.x + decal.width / 2, decal.y + decal.height / 2, decal.width);
+
+    const anchorX =
+      align === 'left'
+        ? decal.x + 2
+        : align === 'right'
+          ? decal.x + decal.width - 2
+          : cx;
+    const textValue = decal.text || 'TEXT';
+    const spacing = decal.letterSpacing ?? 0;
+
+    // Apply letterSpacing if supported natively on CanvasRenderingContext2D
+    if ('letterSpacing' in ctx) {
+      (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = `${spacing}px`;
+    }
+
+    if (decal.strokeWidth && decal.strokeWidth > 0) {
+      ctx.strokeStyle = decal.strokeColor || '#0F172A';
+      ctx.lineWidth = decal.strokeWidth * 2;
+      ctx.lineJoin = 'round';
+      ctx.strokeText(textValue, anchorX, cy, decal.width);
+    }
+
+    ctx.fillStyle = decal.color;
+    ctx.fillText(textValue, anchorX, cy, decal.width);
   } else if (decal.type === 'badge') {
-    const cx = decal.x + decal.width / 2;
-    const cy = decal.y + decal.height / 2;
     const r = Math.min(decal.width, decal.height) / 2;
     ctx.fillStyle = decal.color;
     ctx.beginPath();
@@ -668,8 +751,14 @@ function applyCutPresetAlphaMasks(ctx: CanvasRenderingContext2D, state: Clothing
 }
 
 function drawTrimAccents(ctx: CanvasRenderingContext2D, state: ClothingProjectState) {
+  const torsoHasBase = state.regions.torso.pattern !== 'transparent' || Boolean(state.photoProjection);
+  const rightHasBase =
+    state.regions.rightLimb.pattern !== 'transparent' || Boolean(state.photoProjection);
+  const leftHasBase =
+    state.regions.leftLimb.pattern !== 'transparent' || Boolean(state.photoProjection);
+
   // Draw collar rim or cuff trims before alpha mask cuts them cleanly
-  if (state.showCollar && state.kind === 'shirt') {
+  if (state.showCollar && state.kind === 'shirt' && torsoHasBase) {
     ctx.save();
     ctx.strokeStyle = state.collarColor;
     ctx.lineWidth = 6;
@@ -698,6 +787,8 @@ function drawTrimAccents(ctx: CanvasRenderingContext2D, state: ClothingProjectSt
 
     for (const r of ROBLOX_UV_REGIONS) {
       if ((r.group === 'rightLimb' || r.group === 'leftLimb') && r.face !== 'UP' && r.face !== 'DOWN') {
+        const limbHasBase = r.group === 'rightLimb' ? rightHasBase : leftHasBase;
+        if (!limbHasBase) continue;
         if (isShortSleeve) {
           ctx.fillRect(r.x, r.y + 49, r.w, 7);
         } else if (isShorts) {
@@ -711,18 +802,20 @@ function drawTrimAccents(ctx: CanvasRenderingContext2D, state: ClothingProjectSt
     }
 
     // Waistband / bottom hem on torso
-    if (state.kind === 'pants') {
-      ctx.fillStyle = state.collarColor;
-      for (const r of ROBLOX_UV_REGIONS) {
-        if (r.group === 'torso' && r.face !== 'UP' && r.face !== 'DOWN') {
-          ctx.fillRect(r.x, r.y + 72, r.w, 14);
+    if (torsoHasBase) {
+      if (state.kind === 'pants') {
+        ctx.fillStyle = state.collarColor;
+        for (const r of ROBLOX_UV_REGIONS) {
+          if (r.group === 'torso' && r.face !== 'UP' && r.face !== 'DOWN') {
+            ctx.fillRect(r.x, r.y + 72, r.w, 14);
+          }
         }
-      }
-    } else if (state.cutPreset === 'long-sleeve') {
-      ctx.fillStyle = state.cuffColor;
-      for (const r of ROBLOX_UV_REGIONS) {
-        if (r.group === 'torso' && r.face !== 'UP' && r.face !== 'DOWN') {
-          ctx.fillRect(r.x, r.y + r.h - 10, r.w, 10);
+      } else if (state.cutPreset === 'long-sleeve') {
+        ctx.fillStyle = state.cuffColor;
+        for (const r of ROBLOX_UV_REGIONS) {
+          if (r.group === 'torso' && r.face !== 'UP' && r.face !== 'DOWN') {
+            ctx.fillRect(r.x, r.y + r.h - 10, r.w, 10);
+          }
         }
       }
     }
@@ -996,6 +1089,8 @@ function drawPhotoProjectionLayer(
   }
 }
 
+let offscreenGradeCanvas: HTMLCanvasElement | null = null;
+
 /**
  * Renders the complete pre-layered 585x559 Roblox clothing texture onto a target canvas.
  * Layers are strictly clipped to the exact 18 UV boxes and cut masks.
@@ -1007,6 +1102,7 @@ export function renderPreLayeredClothing(
   templateImg: HTMLImageElement | null,
   loadedDecalImages: Map<string, HTMLImageElement>,
   includeTemplateOverlay: boolean,
+  eraserMaskCanvas: HTMLCanvasElement | null = null,
 ) {
   targetCanvas.width = TEMPLATE_WIDTH;
   targetCanvas.height = TEMPLATE_HEIGHT;
@@ -1015,13 +1111,34 @@ export function renderPreLayeredClothing(
 
   ctx.clearRect(0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT);
 
-  // Build clip path consisting strictly of all 18 official Roblox UV cut rectangles
-  ctx.save();
-  ctx.beginPath();
-  for (const r of ROBLOX_UV_REGIONS) {
-    ctx.rect(r.x, r.y, r.w, r.h);
+  const adj = state.adjustments ?? DEFAULT_IMAGE_ADJUSTMENTS;
+  const hasFilter =
+    adj.brightness !== 100 ||
+    adj.contrast !== 100 ||
+    adj.saturation !== 100 ||
+    adj.hueRotate !== 0;
+
+  let drawTargetCtx = ctx;
+  if (hasFilter) {
+    if (!offscreenGradeCanvas) {
+      offscreenGradeCanvas = document.createElement('canvas');
+      offscreenGradeCanvas.width = TEMPLATE_WIDTH;
+      offscreenGradeCanvas.height = TEMPLATE_HEIGHT;
+    }
+    const gCtx = offscreenGradeCanvas.getContext('2d');
+    if (gCtx) {
+      gCtx.clearRect(0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT);
+      drawTargetCtx = gCtx;
+    }
   }
-  ctx.clip();
+
+  // Build clip path consisting strictly of all 18 official Roblox UV cut rectangles
+  drawTargetCtx.save();
+  drawTargetCtx.beginPath();
+  for (const r of ROBLOX_UV_REGIONS) {
+    drawTargetCtx.rect(r.x, r.y, r.w, r.h);
+  }
+  drawTargetCtx.clip();
 
   // Layer 1: Base Fabric per body group
   for (const r of ROBLOX_UV_REGIONS) {
@@ -1029,34 +1146,62 @@ export function renderPreLayeredClothing(
     if (state.kind === 'pants' && r.group === 'torso') {
       if (r.face === 'UP') continue;
       if (r.face !== 'DOWN') {
-        ctx.save();
-        ctx.beginPath();
+        drawTargetCtx.save();
+        drawTargetCtx.beginPath();
         const topY = state.cutPreset === 'cargo' ? r.y + 44 : r.y + 72;
-        ctx.rect(r.x, topY, r.w, r.y + r.h - topY);
-        ctx.clip();
-        fillPatternRect(ctx, r, state.regions[r.group]);
-        ctx.restore();
+        drawTargetCtx.rect(r.x, topY, r.w, r.y + r.h - topY);
+        drawTargetCtx.clip();
+        fillPatternRect(drawTargetCtx, r, state.regions[r.group]);
+        drawTargetCtx.restore();
         continue;
       }
     }
-    fillPatternRect(ctx, r, state.regions[r.group]);
+    fillPatternRect(drawTargetCtx, r, state.regions[r.group]);
   }
 
   // Layer 1A: AI Tailored Real-Life Photo Projection (mapped per body part)
-  drawPhotoProjectionLayer(ctx, state, loadedDecalImages);
+  drawPhotoProjectionLayer(drawTargetCtx, state, loadedDecalImages);
 
   // Layer 1B: Trim accents (collar, cuffs, waistband)
-  drawTrimAccents(ctx, state);
+  drawTrimAccents(drawTargetCtx, state);
 
-  // Layer 1C: User's freehand Brush/Paint layer (composited inside UV cuts)
+  // Layer 1C: User's freehand Brush/Shape/Fill Paint layer (composited inside UV cuts)
   if (paintCanvas) {
-    ctx.drawImage(paintCanvas, 0, 0);
+    drawTargetCtx.drawImage(paintCanvas, 0, 0);
   }
 
-  // Layer 2: Procedural Fabric Shading & Seams
+  // Layer 2: Procedural Fabric Shading & Seams (source-atop preserves 100% transparency on bare regions)
+  drawTargetCtx.save();
+  drawTargetCtx.globalCompositeOperation = 'source-atop';
   for (const r of ROBLOX_UV_REGIONS) {
     if (state.kind === 'pants' && r.group === 'torso' && r.face === 'UP') continue;
-    drawShadingLayer(ctx, r, state.shadingStyle, state.shadingOpacity);
+    drawShadingLayer(drawTargetCtx, r, state.shadingStyle, state.shadingOpacity);
+  }
+  drawTargetCtx.restore();
+
+  drawTargetCtx.restore();
+
+  // If color grading adjustments are active, composite the graded base onto targetCanvas
+  if (hasFilter && offscreenGradeCanvas && drawTargetCtx !== ctx) {
+    ctx.save();
+    ctx.filter = `brightness(${adj.brightness}%) contrast(${adj.contrast}%) saturate(${adj.saturation}%) hue-rotate(${adj.hueRotate}deg)`;
+    ctx.drawImage(offscreenGradeCanvas, 0, 0);
+    ctx.restore();
+  }
+
+  ctx.save();
+  ctx.beginPath();
+  for (const r of ROBLOX_UV_REGIONS) {
+    ctx.rect(r.x, r.y, r.w, r.h);
+  }
+  ctx.clip();
+
+  // Layer 2B: User's Cut Eraser & Smart Eraser Transparency Mask
+  if (eraserMaskCanvas) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.drawImage(eraserMaskCanvas, 0, 0);
+    ctx.restore();
   }
 
   // Layer 3: Graphic Decals (Logos, Text, Pockets, Zippers, Strings)
@@ -1079,13 +1224,313 @@ export function renderPreLayeredClothing(
 }
 
 /**
- * Composites skin tone + pants + shirt onto a 585x559 canvas for accurate 3D avatar rendering.
+ * Smart Eraser: samples the color at (startX, startY) on sampleCanvas and erases matching pixels
+ * within tolerance either in a local brush circle ('brush' mode) or contiguous flood ('wand' mode),
+ * writing transparency to paintCanvas and punching out all underlying fabric/photo layers via maskCanvas.
+ */
+export function applySmartEraserAt(params: {
+  sampleCanvas: HTMLCanvasElement;
+  paintCanvas: HTMLCanvasElement;
+  maskCanvas: HTMLCanvasElement;
+  startX: number;
+  startY: number;
+  tolerance: number;
+  mode: 'brush' | 'wand';
+  brushRadius: number;
+  targetColor?: [number, number, number];
+}): [number, number, number] | null {
+  const { sampleCanvas, paintCanvas, maskCanvas, startX, startY, tolerance, mode, brushRadius } =
+    params;
+
+  const region = ROBLOX_UV_REGIONS.find(
+    (r) => startX >= r.x && startX < r.x + r.w && startY >= r.y && startY < r.y + r.h,
+  );
+  if (!region) return null;
+
+  const sCtx = sampleCanvas.getContext('2d');
+  const pCtx = paintCanvas.getContext('2d');
+  const mCtx = maskCanvas.getContext('2d');
+  if (!sCtx || !pCtx || !mCtx) return null;
+
+  const sampleData = sCtx.getImageData(0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT).data;
+  const seedOff = (startY * TEMPLATE_WIDTH + startX) * 4;
+  if (sampleData[seedOff + 3] < 8) return null;
+
+  const refR = params.targetColor ? params.targetColor[0] : sampleData[seedOff];
+  const refG = params.targetColor ? params.targetColor[1] : sampleData[seedOff + 1];
+  const refB = params.targetColor ? params.targetColor[2] : sampleData[seedOff + 2];
+
+  const pImg = pCtx.getImageData(0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT);
+  const mImg = mCtx.getImageData(0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT);
+  const pData = pImg.data;
+  const mData = mImg.data;
+
+  const matches = (x: number, y: number) => {
+    const off = (y * TEMPLATE_WIDTH + x) * 4;
+    if (sampleData[off + 3] < 10) return false;
+    const dr = sampleData[off] - refR;
+    const dg = sampleData[off + 1] - refG;
+    const db = sampleData[off + 2] - refB;
+    return Math.sqrt(dr * dr + dg * dg + db * db) <= tolerance;
+  };
+
+  if (mode === 'brush') {
+    const rad = Math.max(2, Math.round(brushRadius));
+    const x0 = Math.max(region.x, startX - rad);
+    const x1 = Math.min(region.x + region.w - 1, startX + rad);
+    const y0 = Math.max(region.y, startY - rad);
+    const y1 = Math.min(region.y + region.h - 1, startY + rad);
+    const radSq = rad * rad;
+
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const dx = x - startX;
+        const dy = y - startY;
+        if (dx * dx + dy * dy > radSq) continue;
+        if (matches(x, y)) {
+          const off = (y * TEMPLATE_WIDTH + x) * 4;
+          pData[off + 3] = 0;
+          mData[off] = 0;
+          mData[off + 1] = 0;
+          mData[off + 2] = 0;
+          mData[off + 3] = 255;
+        }
+      }
+    }
+  } else {
+    // Contiguous Magic Wand flood erase bounded strictly inside the clicked UV region
+    const total = TEMPLATE_WIDTH * TEMPLATE_HEIGHT;
+    const visited = new Uint8Array(total);
+    const queue = new Int32Array(region.w * region.h + 16);
+    let head = 0;
+    let tail = 0;
+
+    const pushIfMatch = (x: number, y: number) => {
+      if (x < region.x || x >= region.x + region.w || y < region.y || y >= region.y + region.h) {
+        return;
+      }
+      const idx = y * TEMPLATE_WIDTH + x;
+      if (visited[idx]) return;
+      visited[idx] = 1;
+      if (matches(x, y)) {
+        queue[tail++] = idx;
+      }
+    };
+
+    pushIfMatch(startX, startY);
+    while (head < tail) {
+      const curr = queue[head++];
+      const cx = curr % TEMPLATE_WIDTH;
+      const cy = Math.floor(curr / TEMPLATE_WIDTH);
+      const off = curr * 4;
+      pData[off + 3] = 0;
+      mData[off] = 0;
+      mData[off + 1] = 0;
+      mData[off + 2] = 0;
+      mData[off + 3] = 255;
+
+      pushIfMatch(cx + 1, cy);
+      pushIfMatch(cx - 1, cy);
+      pushIfMatch(cx, cy + 1);
+      pushIfMatch(cx, cy - 1);
+    }
+  }
+
+  pCtx.putImageData(pImg, 0, 0);
+  mCtx.putImageData(mImg, 0, 0);
+  return [refR, refG, refB];
+}
+
+/**
+ * Contiguous Paint Bucket Fill bounded cleanly inside the clicked Roblox UV cut region.
+ */
+export function applyBucketFillAt(params: {
+  sampleCanvas: HTMLCanvasElement;
+  paintCanvas: HTMLCanvasElement;
+  maskCanvas: HTMLCanvasElement;
+  startX: number;
+  startY: number;
+  fillHex: string;
+  tolerance: number;
+}): boolean {
+  const { sampleCanvas, paintCanvas, maskCanvas, startX, startY, fillHex, tolerance } = params;
+  const region = ROBLOX_UV_REGIONS.find(
+    (r) => startX >= r.x && startX < r.x + r.w && startY >= r.y && startY < r.y + r.h,
+  );
+  if (!region) return false;
+
+  const sCtx = sampleCanvas.getContext('2d');
+  const pCtx = paintCanvas.getContext('2d');
+  const mCtx = maskCanvas.getContext('2d');
+  if (!sCtx || !pCtx || !mCtx) return false;
+
+  const sampleData = sCtx.getImageData(0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT).data;
+  const seedOff = (startY * TEMPLATE_WIDTH + startX) * 4;
+  const seedR = sampleData[seedOff];
+  const seedG = sampleData[seedOff + 1];
+  const seedB = sampleData[seedOff + 2];
+  const seedA = sampleData[seedOff + 3];
+  const [fillR, fillG, fillB] = hexToRgb(fillHex);
+
+  const pImg = pCtx.getImageData(0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT);
+  const mImg = mCtx.getImageData(0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT);
+  const pData = pImg.data;
+  const mData = mImg.data;
+
+  const visited = new Uint8Array(TEMPLATE_WIDTH * TEMPLATE_HEIGHT);
+  const queue = new Int32Array(region.w * region.h + 16);
+  let head = 0;
+  let tail = 0;
+
+  const matches = (x: number, y: number) => {
+    const off = (y * TEMPLATE_WIDTH + x) * 4;
+    if (seedA < 15) {
+      return sampleData[off + 3] < 25;
+    }
+    if (sampleData[off + 3] < 15) return false;
+    const dr = sampleData[off] - seedR;
+    const dg = sampleData[off + 1] - seedG;
+    const db = sampleData[off + 2] - seedB;
+    return Math.sqrt(dr * dr + dg * dg + db * db) <= tolerance;
+  };
+
+  const pushIfMatch = (x: number, y: number) => {
+    if (x < region.x || x >= region.x + region.w || y < region.y || y >= region.y + region.h) {
+      return;
+    }
+    const idx = y * TEMPLATE_WIDTH + x;
+    if (visited[idx]) return;
+    visited[idx] = 1;
+    if (matches(x, y)) queue[tail++] = idx;
+  };
+
+  pushIfMatch(startX, startY);
+  if (tail === 0) return false;
+
+  while (head < tail) {
+    const curr = queue[head++];
+    const cx = curr % TEMPLATE_WIDTH;
+    const cy = Math.floor(curr / TEMPLATE_WIDTH);
+    const off = curr * 4;
+    pData[off] = fillR;
+    pData[off + 1] = fillG;
+    pData[off + 2] = fillB;
+    pData[off + 3] = 255;
+    mData[off + 3] = 0; // Restore opacity under filled area
+
+    pushIfMatch(cx + 1, cy);
+    pushIfMatch(cx - 1, cy);
+    pushIfMatch(cx, cy + 1);
+    pushIfMatch(cx, cy - 1);
+  }
+
+  pCtx.putImageData(pImg, 0, 0);
+  mCtx.putImageData(mImg, 0, 0);
+  return true;
+}
+
+export interface AvatarClothingRenderOptions {
+  wearShirt?: boolean;
+  wearPants?: boolean;
+}
+
+export interface AvatarCompositeResult {
+  torsoLimbArmCanvas: HTMLCanvasElement;
+  legCanvas: HTMLCanvasElement;
+  diagnostics: {
+    shirtRendered: boolean;
+    pantsRendered: boolean;
+    shirtHasTorso: boolean;
+    pantsHasTorso: boolean;
+  };
+}
+
+/**
+ * Counts opaque pixels inside a body group's UV boxes to detect whether a garment
+ * actually has clothing on the torso or limbs instead of blank transparency.
+ */
+export function hasOpaqueClothingPixels(canvas: HTMLCanvasElement, group: BodyGroupId): boolean {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return false;
+  const regions = ROBLOX_UV_REGIONS.filter((r) => r.group === group);
+  let opaqueCount = 0;
+
+  for (const r of regions) {
+    const data = ctx.getImageData(r.x, r.y, r.w, r.h).data;
+    // Sample every 2nd pixel for sub-millisecond performance
+    for (let i = 3; i < data.length; i += 8) {
+      if (data[i] > 18) {
+        opaqueCount += 1;
+        if (opaqueCount >= 10) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Draws Roblox-accurate minimal family-friendly modesty trunks at the pelvis/upper thigh crease
+ * ONLY when no pants cover the torso/pelvis (never renders automatic trousers/cargo pants).
+ */
+function drawRobloxModestyTrunksOnTorso(ctx: CanvasRenderingContext2D) {
+  ctx.save();
+  ctx.fillStyle = '#1E293B';
+  for (const r of ROBLOX_UV_REGIONS) {
+    if (r.group !== 'torso') continue;
+    if (r.face === 'DOWN') {
+      ctx.fillRect(r.x, r.y, r.w, r.h);
+    } else if (r.face !== 'UP') {
+      // Bottom 20px hip band on torso Front/Back/Left/Right
+      ctx.fillRect(r.x, r.y + r.h - 20, r.w, 20);
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(r.x, r.y + r.h - 20, r.w, 3);
+      ctx.fillStyle = '#1E293B';
+    }
+  }
+  ctx.restore();
+}
+
+function drawRobloxModestyTrunksOnLegs(ctx: CanvasRenderingContext2D) {
+  ctx.save();
+  ctx.fillStyle = '#1E293B';
+  for (const r of ROBLOX_UV_REGIONS) {
+    if (r.group !== 'rightLimb' && r.group !== 'leftLimb') continue;
+    if (r.face === 'UP') {
+      ctx.fillRect(r.x, r.y, r.w, r.h);
+    } else if (r.face !== 'DOWN') {
+      // Minimal 20px upper-thigh trunks hem, leaving knees/calves/feet bare skin
+      ctx.fillRect(r.x, r.y, r.w, 20);
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * Composites skin tone + optional pants + optional shirt onto 585x559 textures for 3D avatar rendering.
+ * Matches Roblox accuracy: never renders automatic shirts or pants when disabled or when the torso itself
+ * has no clothing pixels, using only bare skin + minimal family-friendly modesty trunks on bare lower bodies.
  */
 export function buildAvatarCompositeTextures(
   skinHex: string,
   shirtCanvas: HTMLCanvasElement,
   pantsCanvas: HTMLCanvasElement,
-): { torsoLimbArmCanvas: HTMLCanvasElement; legCanvas: HTMLCanvasElement } {
+  options: AvatarClothingRenderOptions = {},
+): AvatarCompositeResult {
+  const shirtHasTorso = hasOpaqueClothingPixels(shirtCanvas, 'torso');
+  const shirtHasArms =
+    hasOpaqueClothingPixels(shirtCanvas, 'rightLimb') ||
+    hasOpaqueClothingPixels(shirtCanvas, 'leftLimb');
+  const pantsHasTorso = hasOpaqueClothingPixels(pantsCanvas, 'torso');
+  const pantsHasLegs =
+    hasOpaqueClothingPixels(pantsCanvas, 'rightLimb') ||
+    hasOpaqueClothingPixels(pantsCanvas, 'leftLimb');
+
+  // Smarter Roblox-accurate rules:
+  // 1) If shirt is disabled or the torso itself has nothing, do NOT render a shirt onto torso/avatar.
+  const shouldRenderShirt = options.wearShirt !== false && shirtHasTorso;
+  // 2) If pants are disabled or torso has nothing, do NOT automatically render pants.
+  const shouldRenderPants = options.wearPants !== false && pantsHasTorso;
+
   const armTorso = document.createElement('canvas');
   armTorso.width = TEMPLATE_WIDTH;
   armTorso.height = TEMPLATE_HEIGHT;
@@ -1093,13 +1538,28 @@ export function buildAvatarCompositeTextures(
   if (ctx1) {
     ctx1.fillStyle = skinHex;
     ctx1.fillRect(0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT);
-    // Draw pants onto torso region first, then shirt over torso & arms
-    for (const r of ROBLOX_UV_REGIONS) {
-      if (r.group === 'torso') {
-        ctx1.drawImage(pantsCanvas, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
+
+    if (shouldRenderPants) {
+      for (const r of ROBLOX_UV_REGIONS) {
+        if (r.group === 'torso') {
+          ctx1.drawImage(pantsCanvas, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
+        }
+      }
+    } else {
+      // Keep lower torso family-friendly without forcing full trousers
+      drawRobloxModestyTrunksOnTorso(ctx1);
+    }
+
+    if (shouldRenderShirt) {
+      ctx1.drawImage(shirtCanvas, 0, 0);
+    } else if (options.wearShirt !== false && shirtHasArms && !shirtHasTorso) {
+      // Torso has no shirt pixels: keep torso bare (no automatic shirt) while preserving explicit arm accessories if any
+      for (const r of ROBLOX_UV_REGIONS) {
+        if (r.group === 'rightLimb' || r.group === 'leftLimb') {
+          ctx1.drawImage(shirtCanvas, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
+        }
       }
     }
-    ctx1.drawImage(shirtCanvas, 0, 0);
   }
 
   const legs = document.createElement('canvas');
@@ -1109,8 +1569,27 @@ export function buildAvatarCompositeTextures(
   if (ctx2) {
     ctx2.fillStyle = skinHex;
     ctx2.fillRect(0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT);
-    ctx2.drawImage(pantsCanvas, 0, 0);
+
+    if (shouldRenderPants) {
+      ctx2.drawImage(pantsCanvas, 0, 0);
+    } else {
+      // Keep lower body family-friendly with minimal Roblox modesty trunks; no automatic pants
+      drawRobloxModestyTrunksOnLegs(ctx2);
+      if (options.wearPants !== false && pantsHasLegs && !pantsHasTorso) {
+        // Legs explicitly have socks/footwear without pants torso: draw legs cleanly over bare skin + modesty trunks
+        ctx2.drawImage(pantsCanvas, 0, 0);
+      }
+    }
   }
 
-  return { torsoLimbArmCanvas: armTorso, legCanvas: legs };
+  return {
+    torsoLimbArmCanvas: armTorso,
+    legCanvas: legs,
+    diagnostics: {
+      shirtRendered: shouldRenderShirt,
+      pantsRendered: shouldRenderPants,
+      shirtHasTorso,
+      pantsHasTorso,
+    },
+  };
 }
