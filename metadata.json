@@ -1,0 +1,6 @@
+{
+  "name": "BloxForge Studio",
+  "description": "Roblox 3D asset tracker, real-time performance analytics console, and pre-layered classic shirt & pants UV clothing studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
