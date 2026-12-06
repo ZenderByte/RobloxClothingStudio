@@ -43,6 +43,7 @@ import {
   applyBucketFillAt,
   applySmartEraserAt,
   buildAvatarCompositeTextures,
+  buildTemplateMaskedExportCanvas,
   createDefaultClothingState,
   DEFAULT_IMAGE_ADJUSTMENTS,
   OUTFIT_PRESETS,
@@ -178,6 +179,7 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
   const [hoverInfo, setHoverInfo] = useState<{ x: number; y: number; region?: string } | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [avatarSkinColor, setAvatarSkinColor] = useState('#E0AC69');
+  const [maskExportWithTemplate, setMaskExportWithTemplate] = useState(true);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
 
   // AI Photo Tailor state
@@ -401,10 +403,8 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
     return () => window.clearTimeout(timer);
   }, [shirtState, pantsState, avatarSkinColor, wearShirt, wearPants, paintVersion, buildCurrentSnapshot]);
 
-  // Load extracted official Roblox template PNGs from dataUrl
+  // Load bundled Roblox template PNGs immediately from static files & sync payload updates
   useEffect(() => {
-    if (!templatesPayload) return;
-
     const loadImg = (src: string, target: 'shirt' | 'pants') => {
       const img = new Image();
       img.onload = () => {
@@ -414,8 +414,15 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
       img.src = src;
     };
 
-    loadImg(templatesPayload.templates.shirt.dataUrl, 'shirt');
-    loadImg(templatesPayload.templates.pants.dataUrl, 'pants');
+    const shirtSrc =
+      templatesPayload?.templates.shirt.dataUrl ??
+      '/assets/aistudio/Template-Shirts-R15_c87e4dfb.png';
+    const pantsSrc =
+      templatesPayload?.templates.pants.dataUrl ??
+      '/assets/aistudio/Template-Pants-R15_c57244d5.png';
+
+    loadImg(shirtSrc, 'shirt');
+    loadImg(pantsSrc, 'pants');
   }, [templatesPayload]);
 
   const isCroppedSectionView = Boolean(focusedRegion && !viewFullSheetInSection);
@@ -639,13 +646,19 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
     [activeKind, focusedRegion],
   );
 
-  // Export clean 585x559 PNG
+  // Export 585x559 PNG (masked with the bundled template image by default)
   const handleExportPng = useCallback(() => {
     const cleanCanvas =
       activeKind === 'shirt' ? shirtCleanCanvasRef.current : pantsCleanCanvasRef.current;
     if (!cleanCanvas) return;
 
-    const dataUrl = cleanCanvas.toDataURL('image/png');
+    const activeTemplateImg =
+      activeKind === 'shirt' ? templateImagesRef.current.shirt : templateImagesRef.current.pants;
+    const exportCanvas = maskExportWithTemplate
+      ? buildTemplateMaskedExportCanvas(cleanCanvas, activeTemplateImg)
+      : cleanCanvas;
+
+    const dataUrl = exportCanvas.toDataURL('image/png');
     const a = document.createElement('a');
     const slug = activeState.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
     a.href = dataUrl;
@@ -655,10 +668,10 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
     document.body.removeChild(a);
 
     setExportNotice(
-      `Exported ${activeKind === 'shirt' ? 'Shirt' : 'Pants'} (${TEMPLATE_WIDTH}×${TEMPLATE_HEIGHT} PNG) ready for Roblox Creator Dashboard.`,
+      `Exported ${activeKind === 'shirt' ? 'Shirt' : 'Pants'} (${TEMPLATE_WIDTH}×${TEMPLATE_HEIGHT} PNG${maskExportWithTemplate ? ', masked with template' : ''}) ready for Roblox Creator Dashboard.`,
     );
     setTimeout(() => setExportNotice(null), 4000);
-  }, [activeKind, activeState.name]);
+  }, [activeKind, activeState.name, maskExportWithTemplate]);
 
   const lastExportTriggerRef = useRef(exportTrigger);
   useEffect(() => {
@@ -1770,7 +1783,7 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
               onClick={onRefreshTemplates}
               className="underline hover:text-white ml-4"
             >
-              Retry ZIP Extraction
+              Retry Template Load
             </button>
           )}
         </div>
@@ -2356,7 +2369,7 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
 
           <hr className="border-slate-800/80" />
 
-          {/* Extracted Official Roblox ZIP Status & Guide Layer */}
+          {/* Bundled Roblox Template Guide Layer */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
@@ -2368,7 +2381,7 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
                   type="button"
                   onClick={onRefreshTemplates}
                   disabled={templatesLoading}
-                  title="Re-download Classic-Clothing-Templates.zip from Roblox"
+                  title="Reload bundled Roblox R15 templates"
                   className="p-1.5 text-slate-400 hover:text-slate-100 rounded hover:bg-slate-800 transition-colors"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${templatesLoading ? 'animate-spin' : ''}`} />
@@ -2397,9 +2410,9 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
               <span className="truncate">
                 {templatesPayload
                   ? templatesPayload.templates[activeKind].filename
-                  : templatesLoading
-                    ? 'Downloading official Roblox ZIP...'
-                    : 'Waiting for template'}
+                  : activeKind === 'shirt'
+                    ? 'Template-Shirts-R15.png'
+                    : 'Template-Pants-R15.png'}
               </span>
               <span className="font-mono tabular-nums text-slate-500 shrink-0 ml-2">
                 {Math.round(activeState.templateOverlayOpacity * 100)}%
@@ -2421,6 +2434,16 @@ export const ClassicClothingEditor: React.FC<ClassicClothingEditorProps> = ({
               aria-label="Template guide overlay opacity"
               className="w-full accent-blue-500 h-1.5 bg-slate-800 rounded-lg cursor-pointer"
             />
+
+            <label className="flex items-center justify-between text-[11px] text-slate-300 pt-1 cursor-pointer">
+              <span>Mask exported PNG with template</span>
+              <input
+                type="checkbox"
+                checked={maskExportWithTemplate}
+                onChange={(e) => setMaskExportWithTemplate(e.target.checked)}
+                className="accent-blue-500"
+              />
+            </label>
           </div>
 
           <hr className="border-slate-800/80" />

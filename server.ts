@@ -1,8 +1,8 @@
 import express from 'express';
 import dotenv from 'dotenv';
+import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import AdmZip from 'adm-zip';
 import {
   ROBLOX_UV_REGIONS,
   type ExtractedTemplatesPayload,
@@ -15,19 +15,24 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const OFFICIAL_TEMPLATE_ZIP_URL =
-  'https://prod.docsiteassets.roblox.com/assets/accessories/classic-clothing/Classic-Clothing-Templates.zip';
+const SHIRT_TEMPLATE_PATH = path.resolve(
+  __dirname,
+  'public/assets/aistudio/Template-Shirts-R15_c87e4dfb.png',
+);
+const PANTS_TEMPLATE_PATH = path.resolve(
+  __dirname,
+  'public/assets/aistudio/Template-Pants-R15_c57244d5.png',
+);
 
-interface CachedZipData {
+interface CachedTemplateData {
   payload: ExtractedTemplatesPayload;
   shirtPngBuffer: Buffer;
   pantsPngBuffer: Buffer;
 }
 
-let cachedTemplates: CachedZipData | null = null;
+let cachedTemplates: CachedTemplateData | null = null;
 
 function parsePngDimensions(buf: Buffer): { width: number; height: number } {
-  // Verify PNG signature
   const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   if (buf.length < 24 || !buf.subarray(0, 8).equals(sig)) {
     throw new Error('Invalid PNG header');
@@ -38,7 +43,7 @@ function parsePngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-async function fetchAndExtractTemplates(forceRefresh = false): Promise<CachedZipData> {
+async function loadBundledTemplates(forceRefresh = false): Promise<CachedTemplateData> {
   if (cachedTemplates && !forceRefresh) {
     return {
       ...cachedTemplates,
@@ -49,67 +54,28 @@ async function fetchAndExtractTemplates(forceRefresh = false): Promise<CachedZip
     };
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
-
-  let response: Response;
-  try {
-    response = await fetch(OFFICIAL_TEMPLATE_ZIP_URL, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'ZENDERBYTE-Clothing-Studio/1.0',
-      },
-    });
-  } finally {
-    clearTimeout(timeout);
-  }
-
-  if (!response.ok) {
-    throw new Error(`Failed to fetch Roblox templates ZIP: HTTP ${response.status}`);
-  }
-
-  const arrayBuffer = await response.arrayBuffer();
-  const zipBuffer = Buffer.from(arrayBuffer);
-  const zip = new AdmZip(zipBuffer);
-  const entries = zip.getEntries();
-
-  let shirtEntry: AdmZip.IZipEntry | undefined;
-  let pantsEntry: AdmZip.IZipEntry | undefined;
-
-  for (const entry of entries) {
-    if (entry.isDirectory) continue;
-    const baseName = path.basename(entry.entryName);
-    if (baseName.toLowerCase().includes('shirt') && baseName.toLowerCase().endsWith('.png')) {
-      shirtEntry = entry;
-    } else if (baseName.toLowerCase().includes('pants') && baseName.toLowerCase().endsWith('.png')) {
-      pantsEntry = entry;
-    }
-  }
-
-  if (!shirtEntry || !pantsEntry) {
-    throw new Error('ZIP archive did not contain expected Shirt and Pants template PNG files.');
-  }
-
-  const shirtBuf = shirtEntry.getData();
-  const pantsBuf = pantsEntry.getData();
+  const [shirtBuf, pantsBuf] = await Promise.all([
+    fs.readFile(SHIRT_TEMPLATE_PATH),
+    fs.readFile(PANTS_TEMPLATE_PATH),
+  ]);
 
   const shirtDims = parsePngDimensions(shirtBuf);
   const pantsDims = parsePngDimensions(pantsBuf);
 
   const payload: ExtractedTemplatesPayload = {
-    sourceUrl: OFFICIAL_TEMPLATE_ZIP_URL,
+    sourceUrl: '/assets/aistudio/',
     extractedAt: new Date().toISOString(),
     cached: false,
     templates: {
       shirt: {
-        filename: path.basename(shirtEntry.entryName),
+        filename: 'Template-Shirts-R15.png',
         width: shirtDims.width,
         height: shirtDims.height,
         bytes: shirtBuf.length,
         dataUrl: `data:image/png;base64,${shirtBuf.toString('base64')}`,
       },
       pants: {
-        filename: path.basename(pantsEntry.entryName),
+        filename: 'Template-Pants-R15.png',
         width: pantsDims.width,
         height: pantsDims.height,
         bytes: pantsBuf.length,
@@ -373,19 +339,19 @@ async function startServer() {
     res.json({ ok: true, timestamp: new Date().toISOString() });
   });
 
-  // Download & extract official Roblox Classic Clothing Templates ZIP
+  // Load bundled Roblox Classic Clothing Template PNGs directly from disk
   app.get('/api/templates/classic-clothing', async (req, res) => {
     try {
       const forceRefresh = req.query.refresh === '1';
-      const data = await fetchAndExtractTemplates(forceRefresh);
+      const data = await loadBundledTemplates(forceRefresh);
       res.json(data.payload);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown template extraction error';
-      res.status(502).json({ error: message });
+      const message = error instanceof Error ? error.message : 'Unable to load bundled templates';
+      res.status(500).json({ error: message });
     }
   });
 
-  // Serve extracted template PNG directly as image/png
+  // Serve bundled template PNG directly as image/png
   app.get('/api/templates/image/:kind', async (req, res) => {
     const kind = req.params.kind;
     if (kind !== 'shirt' && kind !== 'pants') {
@@ -393,14 +359,14 @@ async function startServer() {
       return;
     }
     try {
-      const data = await fetchAndExtractTemplates(false);
+      const data = await loadBundledTemplates(false);
       const buf = kind === 'shirt' ? data.shirtPngBuffer : data.pantsPngBuffer;
       res.setHeader('Content-Type', 'image/png');
       res.setHeader('Cache-Control', 'public, max-age=3600');
       res.send(buf);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unable to extract template image';
-      res.status(502).json({ error: message });
+      const message = error instanceof Error ? error.message : 'Unable to load template image';
+      res.status(500).json({ error: message });
     }
   });
 

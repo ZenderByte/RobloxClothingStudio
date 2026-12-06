@@ -38,9 +38,9 @@ export const TemplateInspectorView: React.FC<TemplateInspectorViewProps> = ({
             Official Roblox Classic Clothing Archive
           </h1>
           <p className="text-xs text-slate-400 mt-1">
-            Downloaded and extracted server-side from{' '}
+            Loaded from local studio assets:{' '}
             <span className="font-mono text-slate-300">
-              prod.docsiteassets.roblox.com/.../Classic-Clothing-Templates.zip
+              Template-Shirts-R15.png &amp; Template-Pants-R15.png
             </span>
           </p>
         </div>
@@ -53,7 +53,7 @@ export const TemplateInspectorView: React.FC<TemplateInspectorViewProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 rounded-lg"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Re-Extract ZIP</span>
+            <span>Reload Templates</span>
           </button>
           <button
             type="button"
@@ -102,72 +102,71 @@ export const TemplateInspectorView: React.FC<TemplateInspectorViewProps> = ({
           </div>
 
           <div className="flex justify-center overflow-auto bg-[#0B0F17] p-4 rounded-lg border border-slate-800">
-            {activeTemplate ? (
-              <div
-                className="relative select-none"
-                style={{ width: TEMPLATE_WIDTH, height: TEMPLATE_HEIGHT }}
+            <div
+              className="relative select-none"
+              style={{ width: TEMPLATE_WIDTH, height: TEMPLATE_HEIGHT }}
+            >
+              <img
+                src={
+                  activeTemplate?.dataUrl ??
+                  (inspectKind === 'shirt'
+                    ? '/assets/aistudio/Template-Shirts-R15_c87e4dfb.png'
+                    : '/assets/aistudio/Template-Pants-R15_c57244d5.png')
+                }
+                alt={activeTemplate?.filename ?? `Template-${inspectKind}-R15.png`}
+                width={TEMPLATE_WIDTH}
+                height={TEMPLATE_HEIGHT}
+                referrerPolicy="no-referrer"
+                className="block w-full h-full"
+              />
+              <svg
+                viewBox={`0 0 ${TEMPLATE_WIDTH} ${TEMPLATE_HEIGHT}`}
+                className="absolute inset-0 w-full h-full"
               >
-                <img
-                  src={activeTemplate.dataUrl}
-                  alt={activeTemplate.filename}
-                  width={TEMPLATE_WIDTH}
-                  height={TEMPLATE_HEIGHT}
-                  referrerPolicy="no-referrer"
-                  className="block w-full h-full"
-                />
-                <svg
-                  viewBox={`0 0 ${TEMPLATE_WIDTH} ${TEMPLATE_HEIGHT}`}
-                  className="absolute inset-0 w-full h-full"
-                >
-                  {ROBLOX_UV_REGIONS.map((r) => {
-                    const isHovered = hoveredRegion?.id === r.id;
-                    return (
-                      <rect
-                        key={r.id}
-                        x={r.x}
-                        y={r.y}
-                        width={r.w}
-                        height={r.h}
-                        fill={isHovered ? 'rgba(59, 130, 246, 0.28)' : 'transparent'}
-                        stroke={isHovered ? '#60A5FA' : 'rgba(255,255,255,0.22)'}
-                        strokeWidth={isHovered ? 2 : 1}
-                        onMouseEnter={() => setHoveredRegion(r)}
-                        onMouseLeave={() => setHoveredRegion(null)}
-                        onDoubleClick={() => {
-                          const params = new URLSearchParams(window.location.search);
-                          if (
-                            params.get('mode') === 'section' &&
-                            params.get('kind') === inspectKind &&
-                            params.get('region') === r.id
-                          ) {
-                            return;
-                          }
-                          if (isSectionOpenInAnyTab(inspectKind, r.id)) {
-                            return;
-                          }
-                          const url = new URL(window.location.href);
-                          url.searchParams.set('mode', 'section');
-                          url.searchParams.set('kind', inspectKind);
-                          url.searchParams.set('region', r.id);
-                          const a = document.createElement('a');
-                          a.href = url.toString();
-                          a.target = '_blank';
-                          a.rel = 'noopener noreferrer';
-                          document.body.appendChild(a);
-                          a.click();
-                          document.body.removeChild(a);
-                        }}
-                        className="cursor-crosshair"
-                      />
-                    );
-                  })}
-                </svg>
-              </div>
-            ) : (
-              <div className="w-[585px] h-[559px] flex items-center justify-center text-xs text-slate-400">
-                {loading ? 'Downloading and extracting Classic-Clothing-Templates.zip...' : 'No template loaded'}
-              </div>
-            )}
+                {ROBLOX_UV_REGIONS.map((r) => {
+                  const isHovered = hoveredRegion?.id === r.id;
+                  return (
+                    <rect
+                      key={r.id}
+                      x={r.x}
+                      y={r.y}
+                      width={r.w}
+                      height={r.h}
+                      fill={isHovered ? 'rgba(59, 130, 246, 0.28)' : 'transparent'}
+                      stroke={isHovered ? '#60A5FA' : 'rgba(255,255,255,0.22)'}
+                      strokeWidth={isHovered ? 2 : 1}
+                      onMouseEnter={() => setHoveredRegion(r)}
+                      onMouseLeave={() => setHoveredRegion(null)}
+                      onDoubleClick={() => {
+                        const params = new URLSearchParams(window.location.search);
+                        if (
+                          params.get('mode') === 'section' &&
+                          params.get('kind') === inspectKind &&
+                          params.get('region') === r.id
+                        ) {
+                          return;
+                        }
+                        if (isSectionOpenInAnyTab(inspectKind, r.id)) {
+                          return;
+                        }
+                        const url = new URL(window.location.href);
+                        url.searchParams.set('mode', 'section');
+                        url.searchParams.set('kind', inspectKind);
+                        url.searchParams.set('region', r.id);
+                        const a = document.createElement('a');
+                        a.href = url.toString();
+                        a.target = '_blank';
+                        a.rel = 'noopener noreferrer';
+                        document.body.appendChild(a);
+                        a.click();
+                        document.body.removeChild(a);
+                      }}
+                      className="cursor-crosshair"
+                    />
+                  );
+                })}
+              </svg>
+            </div>
           </div>
         </div>
 

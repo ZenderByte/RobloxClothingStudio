@@ -27,7 +27,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       ? { label: 'Export 585×559 PNG', icon: Download }
       : activeTab === 'telemetry'
         ? { label: 'Track Asset ID', icon: Plus }
-        : { label: 'Sync Official ZIP', icon: RefreshCw };
+        : { label: 'Reload Templates', icon: RefreshCw };
 
   const ActionIcon = actionMeta.icon;
 

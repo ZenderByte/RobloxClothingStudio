@@ -1593,3 +1593,41 @@ export function buildAvatarCompositeTextures(
     },
   };
 }
+
+/**
+ * Exports the final 585x559 clothing PNG masked directly with the bundled Roblox template image:
+ * punches out the 18 UV slots from the template image so outer framing/labels/guides remain
+ * outside the garment cuts while preserving exact interior transparency (neck, sleeves, shorts, crops).
+ */
+export function buildTemplateMaskedExportCanvas(
+  cleanCanvas: HTMLCanvasElement,
+  templateImg: HTMLImageElement | null,
+): HTMLCanvasElement {
+  const out = document.createElement('canvas');
+  out.width = TEMPLATE_WIDTH;
+  out.height = TEMPLATE_HEIGHT;
+  const ctx = out.getContext('2d');
+  if (!ctx) return cleanCanvas;
+
+  if (templateImg && templateImg.complete && templateImg.naturalWidth > 0) {
+    // 1. Place the template image as the base layout/mask frame
+    ctx.drawImage(templateImg, 0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT);
+    // 2. Cut out the 18 colored UV boxes cleanly so garment cutouts stay transparent for avatar skin
+    for (const r of ROBLOX_UV_REGIONS) {
+      ctx.clearRect(r.x, r.y, r.w, r.h);
+    }
+  }
+
+  // 3. Draw the clean clothing artwork strictly inside the 18 UV template windows
+  ctx.save();
+  ctx.beginPath();
+  for (const r of ROBLOX_UV_REGIONS) {
+    ctx.rect(r.x, r.y, r.w, r.h);
+  }
+  ctx.clip();
+  ctx.drawImage(cleanCanvas, 0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT);
+  ctx.restore();
+
+  return out;
+}
+
